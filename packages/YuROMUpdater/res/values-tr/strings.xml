@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">YuROM Güncelleyici</string>
+    <string name="app_subtitle">Galaxy S10 Serisi · OTA ve Düzeltme Yöneticisi</string>
+    <string name="settings_title">Güncelleyici Ayarları</string>
+    <string name="cd_settings">Ayarlar</string>
+    <string name="cd_back">Geri</string>
+
+    <string name="section_device">Cihaz ve Kurulu ROM</string>
+    <string name="label_model_fmt">%1$s · %2$s (%3$s)</string>
+    <string name="label_os_fmt">Android %1$s · One UI %2$s · Güvenlik %3$s</string>
+    <string name="label_release_id_fmt">Derleme Kimliği: %1$s (kod %2$d)</string>
+    <string name="label_storage_fmt">/cache boş: %1$s · Harici SD/OTG: %2$s</string>
+    <string name="storage_none">Algılanmadı</string>
+    <string name="cap_priv_app">Sistem (Rootsuz)</string>
+    <string name="cap_root_su">KernelSU / Root</string>
+    <string name="cap_manual_twrp">Manuel TWRP</string>
+    <string name="cap_unsupported_device">Desteklenmeyen model (SM-G970F/G973F/G975F bekleniyor)</string>
+
+    <string name="section_updates">Sistem Güncellemeleri</string>
+    <string name="status_idle">En son YuROM sürümlerini ve düzeltmelerini denetlemek için dokunun.</string>
+    <string name="status_checking">YuROM manifestosu denetleniyor…</string>
+    <string name="status_up_to_date">Cihazınız güncel.</string>
+    <string name="status_update_available">Güncelleme mevcut</string>
+    <string name="status_downloading">Güncelleme dosyaları indiriliyor…</string>
+    <string name="status_paused">İndirme duraklatıldı</string>
+    <string name="status_verifying">SHA-256 sağlama toplamları doğrulanıyor…</string>
+    <string name="status_ready">Doğrulandı ve yüklemeye hazır</string>
+    <string name="status_error_fmt">Hata: %1$s</string>
+    <string name="last_checked_fmt">Son denetim: %1$s</string>
+
+    <string name="section_hotfixes">Düzeltme Paketleri (Küçük · /cache)</string>
+    <string name="section_full_rom">Tam ROM Güncellemesi</string>
+    <string name="badge_no_format_data">Veri silinmez (No Format Data)</string>
+    <string name="badge_format_data_required">UYARI: Format Data gerekli</string>
+    <string name="badge_hotfix_applied">Yüklü</string>
+    <string name="badge_hotfix_available">Düzeltme hazır</string>
+    <string name="badge_incompatible_source">Kurulu sürüm uyumlu kaynak listesinde değil</string>
+    <string name="release_meta_fmt">%1$d dosya · Toplam %2$s · Hedef: %3$s</string>
+    <string name="changelog_header">Değişiklikler</string>
+    <string name="no_changelog">Sürüm notu eklenmemiş.</string>
+    <string name="no_hotfixes">Bu sürüm için bekleyen düzeltme yok.</string>
+    <string name="no_full_rom">Bu kanalda daha yeni tam ROM sürümü yok.</string>
+
+    <string name="btn_check_updates">Güncellemeleri Denetle</string>
+    <string name="btn_download">İndir</string>
+    <string name="btn_pause">Duraklat</string>
+    <string name="btn_resume">Devam Et</string>
+    <string name="btn_cancel">İptal</string>
+    <string name="btn_verify">SHA-256 Doğrula</string>
+    <string name="btn_install_twrp_keep_data">TWRP ile Yükle (Veri Silinmez)</string>
+    <string name="btn_install_twrp_format">TWRP ile Yükle (Format Data)</string>
+    <string name="btn_export_saf">microSD veya USB-OTG’ye Aktar</string>
+    <string name="btn_manual_guide">Manuel TWRP Rehberi</string>
+
+    <string name="progress_detail_fmt">Dosya %1$d/%2$d · %3$s / %4$s · %5$s · Kalan %6$s</string>
+    <string name="verify_ok">Tüm dosyaların SHA-256 doğrulaması başarılı</string>
+    <string name="verify_failed_fmt">SHA-256 doğrulaması başarısız: %1$s</string>
+
+    <string name="section_local_zip">Yerel ZIP Yükleyici</string>
+    <string name="local_zip_desc">İndirdiğiniz bir YuROM düzeltme ZIP’ini veya *_INSTALLER.zip dosyasını seçip isteğe bağlı SHA-256 ile doğrulayarak TWRP OpenRecoveryScript kuyruğuna ekleyin.</string>
+    <string name="btn_pick_local_zip">Yerel ZIP / Düzeltme Seç</string>
+    <string name="local_zip_dialog_title">Yerel ZIP’i TWRP ile Yükle</string>
+    <string name="local_zip_sha_hint">İsteğe bağlı 64 haneli SHA-256 (atlamak için boş bırakın)</string>
+    <string name="local_zip_full_rom_check">Tam ROM *_INSTALLER.zip (/data bağlanır; aynı klasörde DATA/TWRP parçaları gerekir)</string>
+    <string name="local_zip_sha_mismatch">Yerel ZIP dosyasının SHA-256 özeti beklenen değerle eşleşmiyor.</string>
+
+    <string name="section_manual_twrp">Manuel TWRP Rehberi ve FBE Uyarısı</string>
+    <string name="fbe_warning_banner">KRİTİK: TWRP 3.7.0_9-1 şifreli /sdcard (/data/media/0) alanını okuyamaz. Tam ROM ZIP dosyalarını her zaman microSD (/external_sd) veya USB-OTG (/usb-otg) üzerine koyun ya da sistem/root modunu kullanın.</string>
+    <string name="manual_twrp_steps">1. Doğrulanan tüm ZIP dosyalarını microSD veya USB-OTG içinde aynı klasöre aktarın.\n2. USB kablosu bağlıyken yeniden başlatıp Güç + Bixby + Ses Açma tuşlarıyla TWRP’ye girin.\n3. TWRP’de Install -&gt; Select Storage -&gt; Micro SDCard / USB-OTG seçin.\n4. Düzeltme ZIP’ini veya *_INSTALLER.zip dosyasını seçin (DATA parçalarını tek tek seçmeyin).\n5. Uyumlu YuROM sürümünden yükseltirken ASLA Format Data yapmayın!\n6. İşlem bitince Reboot System seçin.</string>
+    <string name="btn_copy_path">Yolu kopyala</string>
+    <string name="btn_select_saf_folder">microSD / USB-OTG klasörü seç</string>
+    <string name="saf_folder_selected_fmt">Seçilen klasör: %1$s</string>
+    <string name="copied_to_clipboard">Dosya yolu panoya kopyalandı</string>
+    <string name="saf_export_done_fmt">%1$d dosya seçilen klasöre aktarıldı.</string>
+
+    <string name="preflight_title">TWRP Yüklemesini Onayla</string>
+    <string name="preflight_battery_low_fmt">Pil düzeyi %%%1$d (önerilen &gt;= %%25). Şarja takın veya uyarıyı geçersiz kılın.</string>
+    <string name="preflight_battery_ok_fmt">Pil: %%%1$d (Uygun)</string>
+    <string name="preflight_space_fmt">Hazırlama yolu: %1$s\nBoş alan: %2$s (Gerekli: %3$s)</string>
+    <string name="preflight_space_low">Hedef hazırlama alanında yeterli boş yer yok.</string>
+    <string name="preflight_root_boot_warning">Root algılandı: Tam ROM güncellemesi stok rootsuz boot.img yükler. Güncelleme sonrası KernelSU/Magisk paketini yeniden yüklemeniz gerekir.</string>
+    <string name="preflight_show_ors">OpenRecoveryScript Önizle</string>
+    <string name="preflight_hide_ors">OpenRecoveryScript Gizle</string>
+    <string name="preflight_override_battery">Düşük pil uyarısını yoksay</string>
+    <string name="preflight_confirm_reboot">Hazırla ve TWRP’de Yeniden Başlat</string>
+    <string name="staging_in_progress">Dosyalar hazırlanıyor ve OpenRecoveryScript yazılıyor…</string>
+    <string name="staging_rebooting">OpenRecoveryScript yazıldı. TWRP’ye yeniden başlatılıyor…</string>
+
+    <string name="settings_manifest_url">Manifesto URL’si</string>
+    <string name="settings_manifest_reset">Varsayılan URL’ye dön</string>
+    <string name="settings_allow_http">Yerel/özel HTTP test URL’sine izin ver</string>
+    <string name="settings_allow_http_desc">Varsayılan olarak yalnızca HTTPS kabul edilir. Yalnızca yerel sunucu testi için açın.</string>
+    <string name="settings_channel">Güncelleme kanalı</string>
+    <string name="settings_wifi_only">Yalnızca Wi-Fi üzerinden indir</string>
+    <string name="settings_bg_check">Periyodik arka plan denetimi</string>
+    <string name="settings_bg_check_desc">Yeni bir YuROM düzeltmesi veya ROM sürümü çıktığında JobScheduler ile bildirim gönderir.</string>
+    <string name="settings_staging_pref">Hazırlama depolama tercihi</string>
+    <string name="settings_language">Uygulama dili</string>
+    <string name="settings_clear_downloads">İndirilen dosyaları temizle</string>
+    <string name="settings_clear_done_fmt">%1$s indirilen dosya temizlendi.</string>
+    <string name="settings_save">Ayarları kaydet</string>
+    <string name="settings_saved">Ayarlar kaydedildi</string>
+    <string name="channel_stable">Kararlı (Stable)</string>
+    <string name="channel_beta">Beta (Kararlı dahil)</string>
+    <string name="staging_auto">Otomatik (önerilen)</string>
+    <string name="staging_cache">/cache (Düzeltmeler &lt;= 400 MiB)</string>
+    <string name="staging_external">microSD / USB-OTG</string>
+    <string name="staging_data">/data/yurom_ota (şifresiz)</string>
+    <string name="lang_system">Sistem varsayılanı</string>
+    <string name="lang_tr">Türkçe</string>
+    <string name="lang_en">English</string>
+
+    <string name="notif_channel_downloads">OTA İndirmeleri</string>
+    <string name="notif_channel_alerts">Güncelleme Bildirimleri</string>
+    <string name="notif_downloading_title">YuROM güncellemesi indiriliyor</string>
+    <string name="notif_download_complete_title">YuROM güncellemesi doğrulandı</string>
+    <string name="notif_download_complete_text">TWRP ile yüklemeye hazır.</string>
+    <string name="notif_update_found_title">YuROM güncellemesi mevcut</string>
+    <string name="notif_update_found_text_fmt">%1$s indirilmeye hazır.</string>
+    <string name="err_wifi_required">İndirme için Wi-Fi bağlantısı gerekli (Ayarlar’dan değiştirilebilir).</string>
+    <string name="err_https_required">HTTPS bağlantısı zorunludur. Yerel test için Ayarlar’dan HTTP test seçeneğini açın.</string>
+    <string name="ok">Tamam</string>
+    <string name="close">Kapat</string>
+</resources>

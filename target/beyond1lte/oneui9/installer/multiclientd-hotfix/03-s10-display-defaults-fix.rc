@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The system service of the same purpose runs in sec_system_init_shell, which may not run app_process
+# or reach the display and overlay services, so the S10 display defaults were never applied.
+service s10-display-defaults-r33 /system/bin/sh /system/etc/s10-display-defaults.sh
+    class late_start
+    user root
+    group root
+    seclabel u:r:shell:s0
+    disabled
+    oneshot
+
+on property:sys.boot_completed=1
+    start s10-display-defaults-r33

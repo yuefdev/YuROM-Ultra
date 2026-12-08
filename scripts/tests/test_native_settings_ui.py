@@ -18,8 +18,12 @@ def main():
     def sh(s):return run("shell",s).decode(errors="replace").strip()
     if sh("id -u")!="0":raise RuntimeError("Root ADB is required")
     features=json.loads((root/"packages/ArtisanControl/features.json").read_text(encoding="utf-8"))
-    before={f.get("namespace","global")+":"+f["key"]:sh("settings get "+f.get("namespace","global")+" "+f["key"])
-            for f in features if f["type"]!="action"}
+    def read_setting(f):
+        ns=f.get("namespace","global")
+        if ns=="sysprop":return sh('v=$(getprop '+f["key"]+'); [ -n "$v" ] && echo "$v" || echo null')
+        return sh("settings get "+ns+" "+f["key"])
+    defaults={f.get("namespace","global")+":"+f["key"]:f.get("default","1") for f in features if f["type"]!="action"}
+    before={f.get("namespace","global")+":"+f["key"]:read_setting(f) for f in features if f["type"]!="action"}
     before["secure:clock_seconds"]=sh("settings get secure clock_seconds")
     (a.records/"settings-before.json").write_text(json.dumps(before,indent=2))
     preference="/data/user/0/com.android.settings/shared_prefs/artisan_control_initial.xml"
@@ -45,11 +49,15 @@ def main():
         sh("am force-stop com.android.settings")
         for name,value in before.items():
             space,key=name.split(":",1)
-            sh("settings "+("delete "+space+" "+key if value=="null" else "put "+space+" "+key+" '"+value.replace("'","'\\''")+"'"))
+            if space=="sysprop":
+                target=defaults[name] if value=="null" else value
+                sh("setprop "+key+" '"+target.replace("'","'\\''")+"'")
+            else:
+                sh("settings "+("delete "+space+" "+key if value=="null" else "put "+space+" "+key+" '"+value.replace("'","'\\''")+"'"))
         if present:
             run("push",str(a.records/"initial-before.xml"),preference)
             sh("chown 1000:1000 "+preference+"; chmod 660 "+preference+"; restorecon "+preference)
         else:sh("rm -f "+preference+" "+preference+".bak")
-        (a.records/"settings-restored.json").write_text(json.dumps({name:sh("settings get "+name.replace(":"," ",1)) for name in before},indent=2))
+        (a.records/"settings-restored.json").write_text(json.dumps({name:(sh("getprop "+name.split(":",1)[1]) if name.startswith("sysprop:") else sh("settings get "+name.replace(":"," ",1))) for name in before},indent=2))
 
 if __name__=="__main__":main()

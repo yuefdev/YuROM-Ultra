@@ -91,9 +91,11 @@ def verify_family_stock(root, model):
     return manifest
 
 
-def render_installer(model):
+def render_installer(model, unified=False):
     profile = MODELS[model]
     template = (ROOT / "target/beyond1lte/oneui9/installer/update-binary").read_text()
+    if unified:
+        template = template.replace("UNIFIED=0\n", "UNIFIED=1\n", 1)
     if model == "SM-G973F":
         return template
     return (template.replace("G973F", model.removeprefix("SM-"))

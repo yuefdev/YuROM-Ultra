@@ -37,6 +37,19 @@ TELEMETRY_OUTPUTS = dict(BASELINE_OUTPUTS, **{
 VERIFIED_TELEMETRY_OUTPUTS = dict(TELEMETRY_OUTPUTS, **{
     "ArtisanControlBroker.jar": "482255c9566c1d992ce3d5185464fcaec79b29dfe3df4320df54e9073c07f827",
 })
+# Independently built native adapter with the five IndicatorGarden geometry hooks.
+FORUM_OUTPUTS = {
+    "services.jar": "7d521d0173e3b25d1c348b13f897ee30de90703efbdca3605a6dc62132658341",
+    "ArtisanControlBroker.jar": "f281accd7777ea9ecbf5c36578e18db2757b7aaf4c683fae49dca9662f89ca42",
+    "framework.jar": "2bd120568a223ff7fd8de04972f96cda66dd526d69522750604f54e57bb1e38a",
+    "home.apk": "8c14b5754a5292a8b64ea160967877f7d6ced8d921bd378df53e2b8b3323057d",
+    "systemui.apk": "6a8e142f60bfa9e42d3934fa3519092d2d1066f468758f6599c6eb00be4a6042",
+    "settings.apk": "146049fa868db108399aa4aa5f7bcf4de1e4d78e11fc12857ef093e2c55c0ace",
+}
+CAMERA13_OUTPUTS = dict(FORUM_OUTPUTS, **{
+    "framework.jar": "f4fcf1d79df51f99275213d103d2655039cbd2b8dc7b4dc55a1352485d09df9f",
+    "ArtisanControlBroker.jar": "e36af6c3406a46f89a7f767a997279ea5cbf12d010a2cc36fd7b909d58e4a7f7",
+})
 SIDE_CONFIG = "google_touch_side,navi=1"
 
 
@@ -73,7 +86,7 @@ def build(baseline, output, records, build_tools):
         raise ValueError("Use fresh external records for this bundle build")
     manifest = json.loads((baseline / "manifest.json").read_text())
     outputs = manifest["outputs"]
-    if outputs not in (BASELINE_OUTPUTS, OC_OUTPUTS, PERSISTENT_OC_OUTPUTS, TELEMETRY_OUTPUTS, VERIFIED_TELEMETRY_OUTPUTS) or any(digest(baseline / name) != expected for name, expected in outputs.items()):
+    if outputs not in (BASELINE_OUTPUTS, OC_OUTPUTS, PERSISTENT_OC_OUTPUTS, TELEMETRY_OUTPUTS, VERIFIED_TELEMETRY_OUTPUTS, FORUM_OUTPUTS, CAMERA13_OUTPUTS) or any(digest(baseline / name) != expected for name, expected in outputs.items()):
         raise ValueError("A registered native Artisan baseline is required")
     output.mkdir()
     for name in BASELINE_OUTPUTS:
@@ -123,6 +136,10 @@ def build(baseline, output, records, build_tools):
                             raise ValueError("An unrelated fingerprint archive payload changed")
                 proof.append({"file": name, "dex": entry, "class": owner, "original_sha256": digest(original), "sha256": digest(target)})
     manifest["outputs"] = {name: digest(output / name) for name in BASELINE_OUTPUTS}
+    if "camera_version_compatibility" in manifest:
+        manifest["camera_version_compatibility"]["sha256"] = manifest["outputs"]["framework.jar"]
+    if "media_retriever_compatibility" in manifest:
+        manifest["media_retriever_compatibility"]["files"]["framework/framework.jar"] = manifest["outputs"]["framework.jar"]
     manifest["model_adaptation"] = {"model": "SM-G970F", "sensor": SIDE_CONFIG, "changes": proof,
                                     "v23_ce_fix_retained": True, "device_fingerprint_tested": False}
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")

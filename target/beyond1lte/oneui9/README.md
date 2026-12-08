@@ -40,14 +40,19 @@ resized, and existing feature flags are retained.
 
 For the live display adaptation, compile `scripts/android/S10DisplayOverlay.java`
 with Android D8 and run its DEX through root `app_process`. It registers
-`android:S10DisplayGeometry`: the maintained right-camera cutout plus a typed
-64 dp portrait indicator inset. Framework ownership retains the overlay across
+`android:S10DisplayGeometry`: the model-specific right-camera cutout and stock
+corner padding. Pair it with the native adapter's `S10IndicatorInsets` hooks:
+camera clearance is reserved only on the physical camera side, including after
+rotation, and container widths use both independent insets. S10e, S10 and S10+
+retain their own geometry. The v2 marker migrates the former symmetric padding
+once without replacing an existing display-mode preference. Framework ownership retains the overlay across
 reboots; shell-owned diagnostic overlays may be discarded. Disable it with
 `cmd overlay disable --user 0 android:S10DisplayGeometry` to roll back.
 Select the panel's native FHD+ mode with
 `cmd display set-user-preferred-display-mode 1080 2280 60 0 true`.
-This keeps ordinary animation scales and blur effects; it does not require
-changing SystemUI's APK or signing certificate.
+This keeps ordinary animation scales and blur effects. Build the display bundle
+and SystemUI/framework adapter together; the smaller corner padding alone would
+leave status icons under the camera.
 
 The Android Clang r547379 archive is bound to the verified official Git tree
 `a86cb6592a29d53254d3a88ff2d8282233a273e2`. Gitiles archive bytes can differ

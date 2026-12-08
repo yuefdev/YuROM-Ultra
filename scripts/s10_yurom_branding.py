@@ -11,24 +11,45 @@ import tempfile
 import zipfile
 
 from build_artisan_control import dex_classes, digest, retain_oem_certificate
-from s10_family_fingerprint import VERIFIED_TELEMETRY_OUTPUTS
-from s10_settings_branding import build_overlay
+from s10_family_fingerprint import FORUM_OUTPUTS, VERIFIED_TELEMETRY_OUTPUTS
+from s10_settings_branding import SETTINGS_SHA256, build_overlay
 
 BRAND = "YuROM Ultra"
 GITHUB = "https://github.com/yuefdev"
 VERSION = "v35-test"
 
 
-def build_bundles(checkout, records):
-    output = checkout / "out/host-tools/yurom-settings-v35"
-    side_output = checkout / "out/host-tools/yurom-settings-v35-sm-g970f"
-    rro = checkout / "out/host-tools/yurom-settings-signature-v35.apk"
-    if any(path.exists() for path in (output, side_output, rro)) or not records.is_dir():
+def build_bundles(checkout, records, baseline_name="artisan-settings-v32", tag="v35"):
+    if any(not value or Path(value).name != value for value in (baseline_name, tag)):
+        raise ValueError("Native baseline and output tags must be single path components")
+    output = checkout / ("out/host-tools/yurom-settings-" + tag)
+    side_output = checkout / ("out/host-tools/yurom-settings-" + tag + "-sm-g970f")
+    rro = checkout / ("out/host-tools/yurom-settings-signature-" + tag + ".apk")
+    if (any(path.exists() for path in (output, side_output, rro)) or not records.is_dir()
+            or records.resolve().is_relative_to(checkout.resolve())):
         raise ValueError("Fresh versioned outputs and existing external records are required")
+    baselines = {}
+    for suffix in ("", "-sm-g970f"):
+        baseline = checkout / ("out/host-tools/" + baseline_name + suffix)
+        manifest = json.loads((baseline / "manifest.json").read_text())
+        if not suffix and manifest["outputs"] not in (VERIFIED_TELEMETRY_OUTPUTS, FORUM_OUTPUTS):
+            raise ValueError("A registered native baseline is required")
+        if suffix and manifest.get("model_adaptation", {}).get("model") != "SM-G970F":
+            raise ValueError("The native baseline requires its S10e side-sensor derivation")
+        if (set(manifest["outputs"]) != set(FORUM_OUTPUTS)
+                or any(Path(name).name != name or digest(baseline / name) != sha for name, sha in manifest["outputs"].items())):
+            raise ValueError("Canonical baseline bundle changed")
+        baselines[suffix] = (baseline, manifest)
+    donor_settings = checkout / "out/inputs/s10-native-adapter-inputs-v1/priv-app/SecSettings/SecSettings.apk"
+    donor_framework = checkout / "out/inputs/s10-native-adapter-inputs-v1/framework/framework-res.apk"
+    if (digest(donor_settings) != SETTINGS_SHA256
+            or digest(donor_framework) != "4e3aa87628270f698005dd6a14eb64b412b610a57feeaefd55ccbdb56894e82f"):
+        raise ValueError("The verified donor Settings and framework resources are required")
     sdk = checkout / "out/host-tools/android-sdk-36"
     tools = sdk / "build-tools/android-16"
     android = sdk / "platform/android-36-ext19/android.jar"
     source = checkout / "packages/ArtisanControl"
+    bundles = {}
     with tempfile.TemporaryDirectory(prefix="yurom-branding-") as directory, (records / "native-build.log").open("xb") as log:
         temporary = Path(directory)
         classes, stubs = temporary / "classes", temporary / "stubs"
@@ -53,12 +74,7 @@ def build_bundles(checkout, records):
                  "--classpath", stub_jar, "--output", dex, *selected])
             dexes[label] = (dex / "classes.dex").read_bytes()
         for suffix, target in (("", output), ("-sm-g970f", side_output)):
-            baseline = checkout / ("out/host-tools/artisan-settings-v32" + suffix)
-            manifest = json.loads((baseline / "manifest.json").read_text())
-            if any(digest(baseline / name) != sha for name, sha in manifest["outputs"].items()):
-                raise ValueError("Canonical baseline bundle changed")
-            if not suffix and manifest["outputs"] != VERIFIED_TELEMETRY_OUTPUTS:
-                raise ValueError("The device-tested V32 broker baseline is required")
+            baseline, manifest = baselines[suffix]
             target.mkdir()
             for name in manifest["outputs"]:
                 shutil.copy2(baseline / name, target / name)
@@ -108,11 +124,29 @@ def build_bundles(checkout, records):
                 "oem_resources_and_signing_identity_preserved": True, "ce_services_byte_identical": True,
                 "compatibility_ids_and_backup_schema_preserved": True}
             manifest["outputs"] = {name: digest(target / name) for name in manifest["outputs"]}
-            (target / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    original = checkout / "out/candidates/oneui9-s10-v18-media-compat/tree/system"
-    rro_proof = build_overlay(checkout, original / "priv-app/SecSettings/SecSettings.apk", original / "framework/framework-res.apk", rro)
+            bundles[target] = manifest
+    rro_proof = build_overlay(checkout, donor_settings, donor_framework, rro)
+    for target, manifest in bundles.items():
+        manifest["brand_derivation"]["signature"] = {"name": rro.name, "sha256": rro_proof["apk_sha256"]}
+        (target / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     (records / "signature-build.json").write_text(json.dumps(rro_proof, indent=2) + "\n")
     return {"bundles": [output.name, side_output.name], "signature": rro.name}
+
+
+def signature_for_bundle(checkout, bundle):
+    dependency = bundle["brand_derivation"].get("signature")
+    if dependency is None:
+        path = checkout / "out/host-tools/yurom-settings-signature-v35.apk"
+        if not path.is_file():
+            raise ValueError("The legacy branding signature overlay is required")
+        return path
+    name = dependency.get("name")
+    if not isinstance(name, str) or not name or Path(name).name != name:
+        raise ValueError("The branding signature must stay in host-tools")
+    path = checkout / "out/host-tools" / name
+    if not path.is_file() or digest(path) != dependency.get("sha256"):
+        raise ValueError("The branding signature overlay changed")
+    return path
 
 
 def configure(system, model, signature):

@@ -52,22 +52,67 @@ public final class RootBrokerPerformance {
         try(InputStream input=Files.newInputStream(path)){while((n=input.read(buffer))!=-1)digest.update(buffer,0,n);}
         StringBuilder result=new StringBuilder();for(byte b:digest.digest())result.append(String.format("%02x",b&255));return result.toString();
     }
+    static boolean isBootHashAllowed(String primaryBootSha,java.util.List<String> allowedBootShas,String bootHash){
+        if(bootHash==null||!bootHash.matches("[0-9a-f]{64}"))return false;
+        if(bootHash.equals(primaryBootSha))return true;
+        if(allowedBootShas!=null)for(String allowed:allowedBootShas)if(bootHash.equals(allowed))return true;
+        return false;
+    }
+    static boolean bootMatchesProfile(JSONObject profile,String bootHash){
+        if(profile==null)return false;
+        java.util.List<String> extra=new java.util.ArrayList<>();
+        JSONArray allowed=profile.optJSONArray("allowed_boot_sha256");
+        if(allowed!=null)for(int i=0;i<allowed.length();i++)extra.add(allowed.optString(i));
+        return isBootHashAllowed(profile.optString("boot_sha256"),extra,bootHash);
+    }
+    private static boolean containsToken(Path path,String token)throws Exception{
+        if(!Files.isReadable(path))return false;
+        for(String part:text(path.toString()).split("\\s+"))if(token.equals(part))return true;
+        return false;
+    }
+    static boolean isVerifiedYuromOcKernel(Path root){
+        try{
+            Path version=root.resolve("proc/version");
+            if(!Files.isReadable(version)||!text(version.toString()).contains("ArtisanKRNL"))return false;
+            if(!containsToken(root.resolve("sys/devices/system/cpu/cpufreq/policy6/scaling_available_frequencies"),"3016000"))return false;
+            if(!containsToken(root.resolve("sys/kernel/gpu/gpu_freq_table"),"806000"))return false;
+            for(String domain:new String[]{"lit","mid","big","g3d"}){
+                Path marginPath=root.resolve("sys/power/percent_margin/"+domain+"_margin_percent");
+                if(!Files.isReadable(marginPath))return false;
+                int v=integer(marginPath.toString());
+                if(v<-3||v>0)return false;
+            }
+            return true;
+        }catch(Exception ignored){return false;}
+    }
+    private boolean isVerifiedYuromOcKernel(){return isVerifiedYuromOcKernel(Paths.get("/"));}
+    static boolean isBootStateAllowed(String state,String bootCompleted,boolean bootVerified){
+        if("disabled".equals(state)||"failed".equals(state)||"interrupted".equals(state))return false;
+        if("applied".equals(state))return true;
+        return (state==null||state.isEmpty())&&"1".equals(bootCompleted)&&bootVerified;
+    }
     private void ready()throws Exception{
         if(available)return;
         if(!Files.isRegularFile(PROFILE))throw new IllegalStateException("Bu ROM’da eşleşen OC kontrol profili yok");
         JSONObject profile=new JSONObject(text(PROFILE.toString()));
         if(profile.optInt("schema")!=1||profile.optInt("maximum_undervolt_percent")!=3||!Build.MODEL.equals(profile.optString("model"))||!profile.optString("boot_sha256").matches("[0-9a-f]{64}"))
             throw new IllegalStateException("OC profili cihazla eşleşmiyor");
-        if(!"applied".equals(property("vendor.s10.performance.state")))throw new IllegalStateException("ROM performans açılış kontrolü bekleniyor");
-        if(!hash(Paths.get("/dev/block/platform/13d60000.ufs/by-name/boot")).equals(profile.getString("boot_sha256")))
+        String state=property("vendor.s10.performance.state");
+        if("disabled".equals(state)||"failed".equals(state)||"interrupted".equals(state))
+            throw new IllegalStateException("ROM performans açılış kontrolü bekleniyor");
+        String bootHash=hash(Paths.get("/dev/block/platform/13d60000.ufs/by-name/boot"));
+        boolean bootVerified=bootMatchesProfile(profile,bootHash)||isVerifiedYuromOcKernel();
+        if(!bootVerified)
             throw new IllegalStateException("OC için doğrulanmış kernel gerekli");
+        if(!isBootStateAllowed(state,property("sys.boot_completed"),true))
+            throw new IllegalStateException("ROM performans açılış kontrolü bekleniyor");
         initial=RootBrokerPerformancePolicy.snapshot(nodes);
         for(int i=4;i<RootBrokerPerformancePolicy.KEYS.length;i++)if(initial.get(RootBrokerPerformancePolicy.KEYS[i])>0||initial.get(RootBrokerPerformancePolicy.KEYS[i])< -3)
             throw new IllegalStateException("Kernel voltaj marjı ROM aralığının dışında");
         // Saved adaptive modes boot at stock caps. The explicit ROM choice must
         // still restore the reviewed ROM profile rather than those startup caps.
         initial=new RootBrokerPerformancePolicy.Decision(true,3,"ROM profili").values();
-        expectedBoot=profile.getString("boot_sha256");
+        expectedBoot=bootHash;
         try{
             if(Files.isRegularFile(MODEL)){
                 JSONObject saved=new JSONObject(text(MODEL.toString()));

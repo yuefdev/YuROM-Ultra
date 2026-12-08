@@ -1,0 +1,166 @@
+diff --git a/include/uapi/linux/close_range.h b/include/uapi/linux/close_range.h
+new file mode 100644
+index 000000000000..111111111111
+--- /dev/null
++++ b/include/uapi/linux/close_range.h
+@@ -0,0 +1,11 @@
++/* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
++#ifndef _UAPI_LINUX_CLOSE_RANGE_H
++#define _UAPI_LINUX_CLOSE_RANGE_H
++
++/* Unshare the file descriptor table before closing file descriptors. */
++#define CLOSE_RANGE_UNSHARE	(1U << 1)
++
++/* Set the FD_CLOEXEC bit instead of closing the file descriptor. */
++#define CLOSE_RANGE_CLOEXEC	(1U << 2)
++
++#endif /* _UAPI_LINUX_CLOSE_RANGE_H */
+diff --git a/include/uapi/asm-generic/unistd.h b/include/uapi/asm-generic/unistd.h
+--- a/include/uapi/asm-generic/unistd.h
++++ b/include/uapi/asm-generic/unistd.h
+@@ -736,9 +736,11 @@
+ __SYSCALL(__NR_pidfd_send_signal, sys_pidfd_send_signal)
+ #define __NR_pidfd_open 434
+ __SYSCALL(__NR_pidfd_open, sys_pidfd_open)
++#define __NR_close_range 436
++__SYSCALL(__NR_close_range, sys_close_range)
+ 
+ #undef __NR_syscalls
+-#define __NR_syscalls 435
++#define __NR_syscalls 437
+ 
+ /*
+  * All syscalls below here should go away really,
+diff --git a/arch/arm64/include/asm/unistd32.h b/arch/arm64/include/asm/unistd32.h
+--- a/arch/arm64/include/asm/unistd32.h
++++ b/arch/arm64/include/asm/unistd32.h
+@@ -821,6 +821,8 @@
+ __SYSCALL(__NR_pidfd_send_signal, sys_pidfd_send_signal)
+ #define __NR_pidfd_open 434
+ __SYSCALL(__NR_pidfd_open, sys_pidfd_open)
++#define __NR_close_range 436
++__SYSCALL(__NR_close_range, sys_close_range)
+ 
+ /*
+  * Please add new compat syscalls above this comment and update
+diff --git a/arch/arm64/include/asm/unistd.h b/arch/arm64/include/asm/unistd.h
+--- a/arch/arm64/include/asm/unistd.h
++++ b/arch/arm64/include/asm/unistd.h
+@@ -43,7 +43,7 @@
+ #define __ARM_NR_compat_cacheflush	(__ARM_NR_COMPAT_BASE+2)
+ #define __ARM_NR_compat_set_tls		(__ARM_NR_COMPAT_BASE+5)
+ 
+-#define __NR_compat_syscalls		435
++#define __NR_compat_syscalls		437
+ #endif
+ 
+ #define __ARCH_WANT_SYS_CLONE
+diff --git a/include/linux/syscalls.h b/include/linux/syscalls.h
+--- a/include/linux/syscalls.h
++++ b/include/linux/syscalls.h
+@@ -944,5 +944,7 @@
+ asmlinkage long sys_pidfd_send_signal(int pidfd, int sig,
+ 				       siginfo_t __user *info,
+ 				       unsigned int flags);
++asmlinkage long sys_close_range(unsigned int fd, unsigned int max_fd,
++				unsigned int flags);
+ 
+ #endif
+diff --git a/fs/file.c b/fs/file.c
+--- a/fs/file.c
++++ b/fs/file.c
+@@ -23,6 +23,7 @@
+ #include <linux/spinlock.h>
+ #include <linux/rcupdate.h>
+ #include <linux/workqueue.h>
++#include <uapi/linux/close_range.h>
+ 
+ unsigned int sysctl_nr_open __read_mostly = 1024*1024;
+ unsigned int sysctl_nr_open_min = BITS_PER_LONG;
+@@ -1025,3 +1026,86 @@
+ 	return res;
+ }
+ EXPORT_SYMBOL(iterate_fd);
++
++static inline void __range_cloexec(struct files_struct *files,
++				   unsigned int fd, unsigned int max_fd)
++{
++	struct fdtable *fdt;
++	unsigned int cur_max;
++
++	spin_lock(&files->file_lock);
++	fdt = files_fdtable(files);
++	cur_max = fdt->max_fds;
++	if (!cur_max || fd >= cur_max) {
++		spin_unlock(&files->file_lock);
++		return;
++	}
++	if (max_fd >= cur_max)
++		max_fd = cur_max - 1;
++
++	while (fd <= max_fd) {
++		fd = find_next_bit(fdt->open_fds, (unsigned long)max_fd + 1, fd);
++		if (fd > max_fd)
++			break;
++		__set_close_on_exec(fd, fdt);
++		fd++;
++	}
++	spin_unlock(&files->file_lock);
++}
++
++static inline void __range_close(struct files_struct *files,
++				 unsigned int fd, unsigned int max_fd)
++{
++	unsigned int cur_max;
++
++	rcu_read_lock();
++	cur_max = files_fdtable(files)->max_fds;
++	rcu_read_unlock();
++
++	if (!cur_max || fd >= cur_max)
++		return;
++
++	/*
++	 * Clamp below sysctl_nr_open_max (< INT_MAX) so fd++ never wraps
++	 * around UINT_MAX when userspace passes ~0U.
++	 */
++	if (max_fd >= cur_max)
++		max_fd = cur_max - 1;
++
++	for (; fd <= max_fd; fd++) {
++		__close_fd(files, fd);
++		cond_resched();
++	}
++}
++
++SYSCALL_DEFINE3(close_range, unsigned int, fd, unsigned int, max_fd,
++		unsigned int, flags)
++{
++	struct files_struct *files = current->files;
++
++	if (flags & ~(CLOSE_RANGE_UNSHARE | CLOSE_RANGE_CLOEXEC))
++		return -EINVAL;
++
++	if (fd > max_fd)
++		return -EINVAL;
++
++	if ((flags & CLOSE_RANGE_UNSHARE) && atomic_read(&files->count) > 1) {
++		struct files_struct *displaced = NULL;
++		int err;
++
++		err = unshare_files(&displaced);
++		if (err)
++			return err;
++		if (displaced)
++			put_files_struct(displaced);
++		files = current->files;
++	}
++
++	if (flags & CLOSE_RANGE_CLOEXEC) {
++		__range_cloexec(files, fd, max_fd);
++		return 0;
++	}
++
++	__range_close(files, fd, max_fd);
++	return 0;
++}

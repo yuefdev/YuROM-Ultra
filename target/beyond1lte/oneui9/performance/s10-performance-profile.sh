@@ -2,17 +2,44 @@
 # The measured profile is valid only for this exact OC-capable boot image.
 set -eu
 SYS=/sys
+PROC_VERSION=/proc/version
 STATE=/data/vendor/s10-performance
 CONTROL=/data/system/artisan-control
 BOOT=/dev/block/platform/13d60000.ufs/by-name/boot
 BOOT_SHA=99bf2e7d589f9907e47861e1c8755264e32c39c108467b497f638aa93b4b7f10
+ALLOWED_BOOT_SHAS=""
 
 state() { setprop vendor.s10.performance.state "$1"; }
 
+verified_oc_kernel() {
+    [ -r "$PROC_VERSION" ] &&
+    grep -q 'ArtisanKRNL' "$PROC_VERSION" &&
+    grep -Eq '(^|[[:space:]])3016000([[:space:]]|$)' "$SYS/devices/system/cpu/cpufreq/policy6/scaling_available_frequencies" 2>/dev/null &&
+    grep -Eq '(^|[[:space:]])806000([[:space:]]|$)' "$SYS/kernel/gpu/gpu_freq_table" 2>/dev/null || return 1
+    for domain in big mid lit g3d; do
+        node="$SYS/power/percent_margin/${domain}_margin_percent"
+        [ -r "$node" ] || return 1
+        case "$(cat "$node")" in
+            0|-1|-2|-3) ;;
+            *) return 1 ;;
+        esac
+    done
+}
+
 compatible() {
     [ "$(id -u)" = 0 ] &&
-    [ "$(getprop ro.product.model)" = SM-G973F ] &&
-    [ "$(sha256sum "$BOOT" | cut -d ' ' -f 1)" = "$BOOT_SHA" ]
+    [ "$(getprop ro.product.model)" = SM-G973F ] && {
+        actual=$(sha256sum "$BOOT" | cut -d ' ' -f 1)
+        if [ "$actual" = "$BOOT_SHA" ]; then
+            return 0
+        fi
+        for allowed in $ALLOWED_BOOT_SHAS; do
+            if [ "$actual" = "$allowed" ]; then
+                return 0
+            fi
+        done
+        verified_oc_kernel
+    }
 }
 
 normal() {

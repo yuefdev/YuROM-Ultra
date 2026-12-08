@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Stock beyond1lte (SM-G973F, FHD+ 420dpi / WQHD+ 560dpi) top-right single cutout -->
+    <string name="config_mainBuiltInDisplayCutout" translatable="false">M 0,0 H -58 V 42.57142857142857 H 0 V 0 Z @dp @right</string>
+    <dimen name="status_bar_height_portrait">42.571429dp</dimen>
+    <dimen name="status_bar_camera_top_margin">9.428571dp</dimen>
+    <dimen name="status_bar_camera_bottom_margin">0dp</dimen>
+    <dimen name="status_bar_camera_side_padding">10.285714dp</dimen>
+    <dimen name="status_bar_indicator_corner_padding">25.142857dp</dimen>
+    <item name="status_bar_scale_garden_fixed_ratio" format="float" type="dimen">0</item>
+</resources>

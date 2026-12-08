@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="window_bg">#000000</color>
+    <color name="surface_card">#17171A</color>
+    <color name="card_stroke">#2A2A30</color>
+    <color name="divider">#25252B</color>
+    <color name="text_primary">#F5F6F8</color>
+    <color name="text_secondary">#9FA6B2</color>
+    <color name="accent_blue">#4E8DFF</color>
+    <color name="button_secondary_bg">#22242C</color>
+    <color name="badge_green_bg">#113323</color>
+    <color name="badge_green_fg">#4ADE80</color>
+    <color name="badge_blue_bg">#14274A</color>
+    <color name="badge_blue_fg">#7DB0FF</color>
+    <color name="badge_amber_bg">#3A2908</color>
+    <color name="badge_amber_fg">#FCD34D</color>
+    <color name="badge_red_bg">#3E1414</color>
+    <color name="badge_red_fg">#FCA5A5</color>
+    <color name="code_bg">#101114</color>
+</resources>

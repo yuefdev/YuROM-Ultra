@@ -23,11 +23,10 @@ public final class S10DisplayOverlay {
         overlayClass.getMethod("setResourceValue", String.class, int.class, String.class, String.class)
                 .invoke(overlay, "android:string/config_mainBuiltInDisplayCutout", 3,
                         profile.getString("cutout"), null);
-        // The donor's no-cutout indicator algorithm has no asymmetric right-camera
-        // branch. Reserve the camera width in portrait through its existing inset.
+        // Camera clearance is handled per physical side by S10IndicatorInsets.
         overlayClass.getMethod("setResourceValue", String.class, float.class, int.class, String.class)
                 .invoke(overlay, "android:dimen/status_bar_indicator_corner_padding",
-                        (float) profile.getInt("portrait_indicator_padding_dp"), 1, "port");
+                        (float) profile.getDouble("portrait_corner_padding_dp"), 1, "port");
         Class<?> builderClass = Class.forName("android.content.om.OverlayManagerTransaction$Builder");
         Object builder = builderClass.getConstructor().newInstance();
         builderClass.getMethod("registerFabricatedOverlay", overlayClass).invoke(builder, overlay);

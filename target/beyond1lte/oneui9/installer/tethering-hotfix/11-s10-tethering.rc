@@ -1,0 +1,8 @@
+# YuROM: S10 tethering and SoftAp overlay bind-mounts
+# Replace donor S26 SoftapOverlay and SoftapOverlayQC in /system/product/overlay
+# (which enable 6 GHz, bridged SoftAp, OWE/SAE, and Qualcomm nl80211 reg-events
+# unsupported on Exynos 9820 / BCM4375) with the stock S10 Samsung-signed
+# /vendor/overlay/SoftapOverlay/SoftapOverlay.apk.
+on post-fs
+    mount none /vendor/overlay/SoftapOverlay/SoftapOverlay.apk /system/product/overlay/SoftapOverlay/SoftapOverlay.apk bind
+    mount none /vendor/overlay/SoftapOverlay/SoftapOverlay.apk /system/product/overlay/SoftapOverlayQC/SoftapOverlayQC.apk bind

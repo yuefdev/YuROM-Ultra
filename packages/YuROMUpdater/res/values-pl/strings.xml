@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Aktualizator YuROM</string>
+    <string name="app_subtitle">Seria Galaxy S10 · Menedżer OTA i poprawek</string>
+    <string name="settings_title">Ustawienia aktualizatora</string>
+    <string name="cd_settings">Ustawienia</string>
+    <string name="cd_back">Wstecz</string>
+
+    <string name="section_device">Urządzenie i zainstalowany ROM</string>
+    <string name="label_model_fmt">%1$s · %2$s (%3$s)</string>
+    <string name="label_os_fmt">Android %1$s · One UI %2$s · Poprawki %3$s</string>
+    <string name="label_release_id_fmt">ID kompilacji: %1$s (kod %2$d)</string>
+    <string name="label_storage_fmt">Wolne /cache: %1$s · Zewnętrzna SD/OTG: %2$s</string>
+    <string name="storage_none">Nie wykryto</string>
+    <string name="cap_priv_app">System (bez roota)</string>
+    <string name="cap_root_su">KernelSU / Root</string>
+    <string name="cap_manual_twrp">Ręczne TWRP</string>
+    <string name="cap_unsupported_device">Nieobsługiwany model (oczekiwano SM-G970F/G973F/G975F)</string>
+
+    <string name="section_updates">Aktualizacje systemu</string>
+    <string name="status_idle">Stuknij Sprawdź aktualizacje, aby pobrać najnowsze wydania i poprawki YuROM.</string>
+    <string name="status_checking">Sprawdzanie manifestu YuROM…</string>
+    <string name="status_up_to_date">Twoje urządzenie jest aktualne.</string>
+    <string name="status_update_available">Dostępna aktualizacja</string>
+    <string name="status_downloading">Pobieranie plików aktualizacji…</string>
+    <string name="status_paused">Pobieranie wstrzymane</string>
+    <string name="status_verifying">Weryfikacja sum SHA-256…</string>
+    <string name="status_ready">Zweryfikowano i gotowe do instalacji</string>
+    <string name="status_error_fmt">Błąd: %1$s</string>
+    <string name="last_checked_fmt">Ostatnie sprawdzenie: %1$s</string>
+
+    <string name="section_hotfixes">Pakiety poprawek (Małe · /cache)</string>
+    <string name="section_full_rom">Pełna aktualizacja ROM</string>
+    <string name="badge_no_format_data">Bez Format Data — Dane użytkownika zachowane</string>
+    <string name="badge_format_data_required">UWAGA: Wymagane Format Data</string>
+    <string name="badge_hotfix_applied">Zainstalowano</string>
+    <string name="badge_hotfix_available">Dostępna poprawka</string>
+    <string name="badge_incompatible_source">Zainstalowana kompilacja nie należy do zgodnych źródeł</string>
+    <string name="release_meta_fmt">Pliki: %1$d · Razem %2$s · Miejsce: %3$s</string>
+    <string name="changelog_header">Lista zmian</string>
+    <string name="no_changelog">Brak opisu zmian.</string>
+    <string name="no_hotfixes">Brak oczekujących poprawek dla tej kompilacji.</string>
+    <string name="no_full_rom">Brak nowszego pełnego ROM-u w tym kanale.</string>
+
+    <string name="btn_check_updates">Sprawdź aktualizacje</string>
+    <string name="btn_download">Pobierz</string>
+    <string name="btn_pause">Wstrzymaj</string>
+    <string name="btn_resume">Wznów</string>
+    <string name="btn_cancel">Anuluj</string>
+    <string name="btn_verify">Sprawdź SHA-256</string>
+    <string name="btn_install_twrp_keep_data">Zainstaluj w TWRP (Zachowaj dane)</string>
+    <string name="btn_install_twrp_format">Zainstaluj w TWRP (Format Data)</string>
+    <string name="btn_export_saf">Eksportuj / Zapisz na microSD lub USB-OTG</string>
+    <string name="btn_manual_guide">Ręczny poradnik TWRP</string>
+
+    <string name="progress_detail_fmt">Plik %1$d/%2$d · %3$s / %4$s · %5$s · Pozostało %6$s</string>
+    <string name="verify_ok">Suma SHA-256 zweryfikowana dla wszystkich plików</string>
+    <string name="verify_failed_fmt">Błąd weryfikacji SHA-256: %1$s</string>
+
+    <string name="section_local_zip">Instalator lokalnych plików ZIP</string>
+    <string name="local_zip_desc">Wybierz pobrany wcześniej ZIP poprawki YuROM lub *_INSTALLER.zip, aby opcjonalnie sprawdzić SHA-256 i dodać zadanie OpenRecoveryScript w TWRP.</string>
+    <string name="btn_pick_local_zip">Wybierz lokalny ZIP / poprawkę</string>
+    <string name="local_zip_dialog_title">Zainstaluj lokalny ZIP w TWRP</string>
+    <string name="local_zip_sha_hint">Opcjonalna suma SHA-256 (64 znaki, zostaw puste, aby pominąć)</string>
+    <string name="local_zip_full_rom_check">Pełny ROM *_INSTALLER.zip (montuje /data i wymaga plików DATA/TWRP w tym samym folderze)</string>
+    <string name="local_zip_sha_mismatch">Suma SHA-256 lokalnego pliku ZIP nie zgadza się z oczekiwaną.</string>
+
+    <string name="section_manual_twrp">Ręczny poradnik TWRP i bezpieczeństwo FBE</string>
+    <string name="fbe_warning_banner">KRYTYCZNE: TWRP 3.7.0_9-1 nie odszyfrowuje partycji FBE /sdcard (/data/media/0). Pełne paczki ROM zawsze umieszczaj na microSD (/external_sd) lub USB-OTG (/usb-otg), albo użyj trybu systemowego / z rootem.</string>
+    <string name="manual_twrp_steps">1. Wyeksportuj lub skopiuj wszystkie zweryfikowane pliki ZIP do jednego folderu na karcie microSD lub USB-OTG.
+2. Przy podłączonym kablu USB uruchom ponownie i przytrzymaj Zasilanie + Bixby + Głośność+, aby wejść do TWRP.
+3. W TWRP wybierz Install -&gt; Select Storage -&gt; Micro SDCard / USB-OTG.
+4. Wskaż ZIP poprawki lub *_INSTALLER.zip (NIE instaluj części DATA pojedynczo).
+5. NIGDY nie wybieraj Format Data podczas aktualizacji ze zgodnej kompilacji YuROM!
+6. Po zakończeniu wybierz Reboot System.</string>
+    <string name="btn_copy_path">Kopiuj ścieżkę</string>
+    <string name="btn_select_saf_folder">Wybierz folder microSD / USB-OTG</string>
+    <string name="saf_folder_selected_fmt">Wybrany folder: %1$s</string>
+    <string name="copied_to_clipboard">Skopiowano ścieżkę do schowka</string>
+    <string name="saf_export_done_fmt">Wyeksportowano pliki (%1$d) do wybranego folderu.</string>
+
+    <string name="preflight_title">Potwierdź instalację w TWRP</string>
+    <string name="preflight_battery_low_fmt">Poziom baterii wynosi %1$d%% (zalecane &gt;= 25%%). Podłącz ładowarkę lub potwierdź pominięcie.</string>
+    <string name="preflight_battery_ok_fmt">Bateria: %1$d%% (OK)</string>
+    <string name="preflight_space_fmt">Ścieżka docelowa: %1$s
+Dostępne miejsce: %2$s (Wymagane: %3$s)</string>
+    <string name="preflight_space_low">Za mało wolnego miejsca w docelowej lokalizacji.</string>
+    <string name="preflight_root_boot_warning">Wykryto roota: aktualizacje pełnego ROM-u wgrywają czysty boot.img bez roota. Po aktualizacji wgraj ponownie KernelSU/Magisk.</string>
+    <string name="preflight_show_ors">Pokaż podgląd OpenRecoveryScript</string>
+    <string name="preflight_hide_ors">Ukryj OpenRecoveryScript</string>
+    <string name="preflight_override_battery">Zignoruj ostrzeżenie o niskim stanie baterii</string>
+    <string name="preflight_confirm_reboot">Przygotuj i uruchom ponownie do TWRP</string>
+    <string name="staging_in_progress">Przygotowywanie plików i zapis OpenRecoveryScript…</string>
+    <string name="staging_rebooting">Zapisano OpenRecoveryScript. Ponowne uruchamianie do TWRP…</string>
+
+    <string name="settings_manifest_url">Adres URL manifestu</string>
+    <string name="settings_manifest_reset">Przywróć domyślny URL</string>
+    <string name="settings_allow_http">Zezwól na lokalny/własny URL testowy HTTP</string>
+    <string name="settings_allow_http_desc">Domyślnie akceptowane są wyłącznie adresy HTTPS. Włącz tylko do testów na lokalnym serwerze.</string>
+    <string name="settings_channel">Kanał aktualizacji</string>
+    <string name="settings_wifi_only">Pobieraj tylko przez Wi-Fi</string>
+    <string name="settings_bg_check">Okresowe sprawdzanie aktualizacji w tle</string>
+    <string name="settings_bg_check_desc">Używa JobScheduler, aby powiadamiać o nowych poprawkach i wydaniach YuROM.</string>
+    <string name="settings_staging_pref">Preferowana lokalizacja plików tymczasowych</string>
+    <string name="settings_language">Język aplikacji</string>
+    <string name="settings_clear_downloads">Wyczyść pobrane pliki</string>
+    <string name="settings_clear_done_fmt">Wyczyszczono %1$s pobranych plików.</string>
+    <string name="settings_save">Zapisz ustawienia</string>
+    <string name="settings_saved">Zapisano ustawienia</string>
+    <string name="channel_stable">Stabilny (Stable)</string>
+    <string name="channel_beta">Beta (zawiera Stabilny)</string>
+    <string name="staging_auto">Automatycznie (zalecane)</string>
+    <string name="staging_cache">/cache (Poprawki &lt;= 400 MiB)</string>
+    <string name="staging_external">microSD / USB-OTG</string>
+    <string name="staging_data">/data/yurom_ota (nieszyfrowane)</string>
+    <string name="lang_system">Domyślny systemowy</string>
+    <string name="lang_tr">Türkçe</string>
+    <string name="lang_en">English</string>
+
+    <string name="notif_channel_downloads">Pobieranie OTA</string>
+    <string name="notif_channel_alerts">Powiadomienia o aktualizacjach</string>
+    <string name="notif_downloading_title">Pobieranie aktualizacji YuROM</string>
+    <string name="notif_download_complete_title">Aktualizacja YuROM zweryfikowana</string>
+    <string name="notif_download_complete_text">Gotowe do instalacji w TWRP.</string>
+    <string name="notif_update_found_title">Dostępna aktualizacja YuROM</string>
+    <string name="notif_update_found_text_fmt">%1$s jest gotowe do pobrania.</string>
+    <string name="err_wifi_required">Pobieranie wymaga połączenia Wi-Fi (można zmienić w Ustawieniach).</string>
+    <string name="err_https_required">Wymagany jest protokół HTTPS. Do testów lokalnych włącz opcję HTTP w Ustawieniach.</string>
+    <string name="ok">OK</string>
+    <string name="close">Zamknij</string>
+</resources>

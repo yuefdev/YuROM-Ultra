@@ -1,21 +1,25 @@
-# YuROM Ultra One UI 9 — G973F TWRP Beta package
+# YuROM Ultra One UI 9 — G973F TWRP test package
 
 ## Supported hardware
 
-This package is for **Exynos SM-G973F**, with the original partition layout,
+This package is for **Exynos SM-G973F**, with stock-sized boot partitions,
 an unlocked bootloader, compatible TWRP and **G973FXXSGHWC1 firmware base**.
 It contains full images and does not depend on the previously installed Android
 version. It does not downgrade or install bootloader/modem firmware.
 
 Other S10 models, S10 5G, Korean and Snapdragon variants are not supported by this
-package. Repartitioned devices are rejected before flashing.
+package. System and Vendor may be larger than the stock capacities: for example,
+8000 MiB System and 1500 MiB Vendor are accepted without resizing either partition.
+Smaller capacities and changed Boot/DTB/DTBO/VBMeta sizes are rejected before any
+write. The installer never changes the partition table; do not edit its manifests
+or enable Odin Re-Partition to work around a rejection.
 
 ## Clean installation
 
 1. Back up personal files externally and make a restorable TWRP backup of the
    current ROM, including Boot, System, Vendor, DTB, DTBO, VBMeta and EFS.
-2. Put both ZIPs on **exFAT** microSD/USB OTG or transfer them after formatting.
-    The payload ZIP exceeds 4 GiB and cannot be stored on FAT32.
+2. Put the ZIP on **exFAT** microSD/USB OTG, use TWRP ADB sideload, or transfer
+    it after formatting. The ZIP exceeds 4 GiB and cannot be stored on FAT32.
     TWRP 3.7.0_9-1 rejects ZIP64 archives. Keep the matching current
     `*_INSTALLER_r4.zip` and `*_TWRP.zip` together in the same directory and
     install the small `*_INSTALLER_r4.zip`. The launcher checks the full payload SHA256 and runs its
@@ -32,15 +36,15 @@ Format Data when migrating the old Samsung ICE encryption format.
 
 ## Validation status
 
-Native YuROM Settings, the credential/CE-unlock compatibility fix, scheduler
+Native Artisan Settings, the credential/CE-unlock compatibility fix, scheduler
 and boot performance integration, branding and HDMI policy/HAL fixes are included.
-Choose a connected output under **Settings → YuROM Ultra → Medya ve sistem →
+Choose a connected output under **Settings → Artisan → Medya ve sistem →
 Medya ses çıkışını seç**. Automatic removes the manual media preference;
 the call route is independent.
 The package verifies every image chunk before writing and verifies each flashed
 chunk afterwards. It writes only System, Vendor, Boot, DTB, DTBO and VBMeta.
 
-This is a **Beta package**. Clean TWRP installation and first boot require
+This is a **test package**. Clean TWRP installation and first boot require
 separate physical acceptance for each model; consult the matching external
 validation record. SELinux enforcing, physical DeX reconnect and TV audio
 playback are not accepted release tests. Retain the matching backup.

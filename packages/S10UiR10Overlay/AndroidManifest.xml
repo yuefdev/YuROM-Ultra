@@ -1,0 +1,16 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.artisanrom.s10.ui.r10"
+    android:versionCode="1"
+    android:versionName="1.0">
+
+    <uses-sdk
+        android:minSdkVersion="31"
+        android:targetSdkVersion="37" />
+
+    <overlay
+        android:isStatic="true"
+        android:priority="100"
+        android:targetPackage="android" />
+
+    <application android:hasCode="false" />
+</manifest>

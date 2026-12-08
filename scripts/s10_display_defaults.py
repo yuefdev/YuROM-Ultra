@@ -56,8 +56,24 @@ def build(checkout, output):
     return metadata
 
 
-def configure(checkout, system, model):
-    bundle = checkout / "out/host-tools/s10-display-defaults-v2"
+def require_indicator_adapter(system, bundle):
+    owner = "Lcom/android/systemui/statusbar/phone/IndicatorGardenAlgorithmNoCutout;"
+    required = {"calculateLeftPadding()I", "calculateRightPadding()I", "calculateCenterContainerMaxWidth()I",
+                "calculateLeftContainerMaxWidth(Lcom/android/systemui/statusbar/phone/IndicatorGarden;)I",
+                "calculateRightContainerMaxWidth(Lcom/android/systemui/statusbar/phone/IndicatorGarden;)I"}
+    patched = {item.get("method") for item in bundle.get("patches", [])
+               if item.get("target") == "systemui" and item.get("class") == owner}
+    if not required.issubset(patched):
+        raise ValueError("The asymmetric S10 indicator adapter is required before reducing corner padding")
+    for name, relative in (("framework.jar", "framework/framework.jar"),
+                           ("systemui.apk", "system_ext/priv-app/SystemUI/SystemUI.apk")):
+        if bundle.get("outputs", {}).get(name) != digest(system / relative):
+            raise ValueError("The staged indicator adapter differs from its verified bundle: " + name)
+
+
+def configure(checkout, system, model, adapter_bundle):
+    require_indicator_adapter(system, adapter_bundle)
+    bundle = checkout / "out/host-tools/s10-display-defaults-v6"
     metadata = build(checkout, bundle)
     if model not in metadata["models"]:
         raise ValueError("No reviewed display geometry for this model")
@@ -74,4 +90,5 @@ def configure(checkout, system, model):
         os.setxattr(path, "security.selinux", os.getxattr(reference, "security.selinux"))
     profile = metadata["models"][model]
     return {**metadata, "model": model, "camera_inset_portrait_dp": profile["portrait_indicator_padding_dp"],
+            "asymmetric_indicator_insets": True,
             "default_native_mode": profile["default_mode"], "default_density": profile["default_density"], "files": list(FILES.values())}

@@ -36,9 +36,26 @@ public final class NativeSettingsProbe {
     }
     private static String shell(String text)throws Exception{return new String(command("sh","-c",text),StandardCharsets.UTF_8).trim();}
     private static void pause(long ms)throws Exception{Thread.sleep(ms);}
-    private static String read(JSONObject f)throws Exception{return shell("settings get "+f.optString("namespace","global")+" "+f.getString("key"));}
+    private static String read(JSONObject f)throws Exception{
+        String ns=f.optString("namespace","global"),key=f.getString("key");
+        if("sysprop".equals(ns)){
+            String v=shell("v=$(getprop "+key+"); [ -n \"$v\" ] && echo \"$v\" || echo null");
+            if("bool".equals(f.optString("type"))){
+                if("true".equalsIgnoreCase(v)||"1".equals(v)||"yes".equalsIgnoreCase(v)||"on".equalsIgnoreCase(v))return "1";
+                if("false".equalsIgnoreCase(v)||"0".equals(v)||"no".equalsIgnoreCase(v)||"off".equalsIgnoreCase(v))return "0";
+            }
+            return v;
+        }
+        return shell("settings get "+ns+" "+key);
+    }
     private static void restore(JSONObject f,String value)throws Exception{
-        shell("settings "+("null".equals(value)?"delete ":"put ")+f.optString("namespace","global")+" "+f.getString("key")
+        String ns=f.optString("namespace","global"),key=f.getString("key");
+        if("sysprop".equals(ns)){
+            String target="null".equals(value)?f.optString("default","1"):value;
+            shell("setprop "+key+" '"+target.replace("'","'\\''")+"'");
+            return;
+        }
+        shell("settings "+("null".equals(value)?"delete ":"put ")+ns+" "+key
                 +("null".equals(value)?"":" '"+value.replace("'","'\\''")+"'"));
     }
     private static AccessibilityNodeInfo root()throws Exception{

@@ -198,11 +198,51 @@ public final class RootBroker {
         }
         homeStart();
     }
+    private static void powerControl(String command) throws Exception {
+        final boolean shutdown = "shutdown".equals(command);
+        final String reason = "reboot".equals(command) ? null : (shutdown ? "userrequested" : command);
+        final String powerctl = shutdown ? "shutdown,userrequested"
+                : ("reboot".equals(command) ? "reboot" : "reboot," + command);
+        Throwable binderError = null;
+        try {
+            Class<?> sm = Class.forName("android.os.ServiceManager");
+            android.os.IBinder binder = (android.os.IBinder) sm.getMethod("getService", String.class).invoke(null, "power");
+            if (binder == null) {
+                throw new IllegalStateException("Power service binder unavailable");
+            }
+            Class<?> ipm = Class.forName("android.os.IPowerManager");
+            Class<?> stub = Class.forName("android.os.IPowerManager$Stub");
+            Object pm = stub.getMethod("asInterface", android.os.IBinder.class).invoke(null, binder);
+            if (pm == null) {
+                throw new IllegalStateException("IPowerManager interface unavailable");
+            }
+            if (shutdown) {
+                ipm.getMethod("shutdown", boolean.class, String.class, boolean.class)
+                        .invoke(pm, Boolean.FALSE, reason, Boolean.FALSE);
+            } else {
+                ipm.getMethod("reboot", boolean.class, String.class, boolean.class)
+                        .invoke(pm, Boolean.FALSE, reason, Boolean.FALSE);
+            }
+            return;
+        } catch (Throwable t) {
+            binderError = (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null)
+                    ? t.getCause() : t;
+        }
+        try {
+            execute("/system/bin/setprop", "sys.powerctl", powerctl);
+        } catch (Throwable propError) {
+            String msg = "Power action '" + command + "' failed: IPowerManager="
+                    + binderError.getClass().getSimpleName() + "(" + binderError.getMessage() + "); setprop="
+                    + propError.getMessage();
+            throw new IllegalStateException(msg, propError);
+        }
+    }
     public static void main(String[] args) throws Exception {
         if(Os.getuid()!=0)throw new SecurityException("Root broker requires uid 0");
         try(LocalServerSocket server=new LocalServerSocket(SOCKET)) {
             PERFORMANCE.start();
             TELEMETRY.start();
+            new RootBrokerBatteryDrain().start();
             for(;;)try(LocalSocket socket=server.accept()) {
                 socket.setSoTimeout(30000);
                 int uid=socket.getPeerCredentials().getUid();
@@ -232,11 +272,8 @@ public final class RootBroker {
                         else{String category=new String(bytes,StandardCharsets.UTF_8);result="telemetry-preview".equals(command)?TELEMETRY.preview(category):TELEMETRY.send(category);}
                     }
                     else if("native-settings".equals(command))result=nativeSettings();
-                    else if("reboot".equals(command)||"recovery".equals(command)||"download".equals(command)) {
-                        output.writeBoolean(true);output.writeInt(0);output.flush();
-                        execute("svc","power","reboot","reboot".equals(command)?"":command);continue;
-                    } else if("shutdown".equals(command)) {
-                        output.writeBoolean(true);output.writeInt(0);output.flush();execute("svc","power","shutdown");continue;
+                    else if("reboot".equals(command)||"recovery".equals(command)||"download".equals(command)||"shutdown".equals(command)) {
+                        powerControl(command);result=new byte[0];
                     } else throw new IllegalArgumentException("Unknown command");
                     output.writeBoolean(true);output.writeInt(result.length);output.write(result);output.flush();
                 } catch(Throwable t) {

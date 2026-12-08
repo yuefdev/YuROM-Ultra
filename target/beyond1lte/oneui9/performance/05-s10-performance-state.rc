@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+on property:sys.boot_completed=1
+    setprop vendor.s10.performance.state applied

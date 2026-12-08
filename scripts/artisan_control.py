@@ -56,6 +56,7 @@ on property:sys.boot_completed=1
         os.chmod(target,0o644);os.chown(target,0,0)
         os.setxattr(target,"security.selinux",os.getxattr(reference,"security.selinux"))
     return {"adapter":manifest["adapter"],"features":manifest["features"],"outputs":manifest["outputs"],
+            "media_retriever_compatibility":manifest.get("media_retriever_compatibility"),
             "surface":"native-settings-fragment","settings_resources_unmodified":True,"enforcing_broker_policy_validated":False,
             "framework_changes_require_matched_rollback":True}
 

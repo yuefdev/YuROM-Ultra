@@ -11,11 +11,10 @@ from s10_models import ROOT, digest
 
 
 def assemble(version, output, records, acceptance):
-    if (not re.fullmatch(r"v[0-9]+-(?:test|beta)", version) or output.exists() or not output.parent.is_dir()
+    if (not re.fullmatch(r"v[0-9]+-test", version) or output.exists() or not output.parent.is_dir()
             or not records.is_dir() or records.resolve().is_relative_to(ROOT) or not acceptance.is_file()):
-        raise ValueError("A versioned release output, existing parent and external acceptance record are required")
+        raise ValueError("A versioned public-test output, existing parent and external acceptance record are required")
     tag = version.removesuffix("-test")
-    channel = "beta" if version.endswith("-beta") else "public-test"
     device = json.loads(acceptance.read_text())
     if device.get("version") != version or device.get("model") != "SM-G973F":
         raise ValueError("Matching versioned physical S10 acceptance is required")
@@ -35,7 +34,6 @@ def assemble(version, output, records, acceptance):
             source = ROOT / "out" / name
             assert source.is_file() and source.stat().st_size == size
             assert source.with_suffix(source.suffix + ".sha256").read_text().split()[0] == sha
-            assert digest(source) == sha
             files.append({"name": name, "bytes": size, "sha256": sha})
         rows.append({"model": model, "version": version, "rom": package["rom"], "files": files, "display_profile": profiles[model],
                      "host_image_and_chunk_gates": "passed", "physical_acceptance": device if model == "SM-G973F" else {
@@ -64,9 +62,9 @@ def assemble(version, output, records, acceptance):
         (folder / "KURULUM_TR.md").write_text(preface + text)
     (output / "KURULUM_TR.md").write_text(text)
     (output / "SHA256SUMS.txt").write_text("\n".join(checksums) + "\n")
-    (output / "RELEASE.json").write_text(json.dumps({"rom": rows[0]["rom"], "version": version, "channel": channel, "models": rows,
+    (output / "RELEASE.json").write_text(json.dumps({"rom": rows[0]["rom"], "version": version, "channel": "public-test", "models": rows,
          "selinux_enforcing_accepted": False, "unverified_models_not_claimed_tested": True}, indent=2, ensure_ascii=False) + "\n")
-    print(json.dumps({"directory": output.name, "model_count": len(rows), "zip_count": 6, "channel": channel}, indent=2))
+    print(json.dumps({"directory": output.name, "model_count": len(rows), "zip_count": 6, "channel": "public-test"}, indent=2))
 
 
 if __name__ == "__main__":

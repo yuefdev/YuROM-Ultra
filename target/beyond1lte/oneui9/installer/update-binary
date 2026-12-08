@@ -1,26 +1,102 @@
 #!/sbin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Full-image clean installation on the measured original G973F layout.
+# Full-image installation with fixed boot partitions and an opt-in verified upgrade path.
 set -u
 OUTFD="${2:-}"
 ZIP="${3:-}"
 BLOCK_ROOT=/dev/block/by-name
+if [ ! -d "$BLOCK_ROOT" ] && [ -d /dev/block/platform/13d60000.ufs/by-name ]; then
+    BLOCK_ROOT=/dev/block/platform/13d60000.ufs/by-name
+fi
 SYS_BLOCK=/sys/class/block
 DATA=/data
 MOUNTS=/proc/mounts
 WORK=
+UNIFIED=0
+INSTALL_MODE=clean
+EXPECTED_MODEL=SM-G973F
+EXPECTED_VENDOR_PREFIX=G973FXXSGHWC
+VENDOR_HOTFIX_CIL_RELEASED=4256de23a7d585b85accc48339096fce402b5b8f156d520d87e7ace5ed5fb9ad
+VENDOR_HOTFIX_CIL_TETHER_R1=8a4d1af2ec5ed436d6fc39f9b37de04d730776c5a15af174f4bddeb41c6af153
+VENDOR_HOTFIX_CIL_R37_R7_G970F=b4ee560d14b9143fe87809008639e3d2101a690a4b138fab8f81e79e2f7ced28
+VENDOR_HOTFIX_CIL_R37_R7_HRM=da2f548dbc16d0a9f60587b830dceb8ec9ee6a0c0e229919b6acd77a2fec28e4
+VENDOR_HOTFIX_CIL_R37_R8_G970F=02f6c5ae35e022b6b2fd4c3d49ec16d2e55a19b1c7a8a84e72e155c6a22400f1
+VENDOR_HOTFIX_CIL_R37_R8_HRM=5ccbfdabe9a369d4b881b98c55954c35f916a9c0c511552a38d9f4ad1ddcd850
 
 case "$OUTFD" in ''|*[!0-9]*) echo 'Invalid recovery output descriptor' >&2; exit 1 ;; esac
-ui() { printf 'ui_print %s\nui_print\n' "$*" >&"$OUTFD"; }
+ui() { printf 'ui_print %s\nui_print\n' "$*" >"/proc/self/fd/$OUTFD"; }
 abort() { ui "ERROR: $*"; exit 1; }
-cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; }
+cleanup() {
+    if [ -n "$WORK" ] && [ -d "$WORK/vendor-ro" ]; then
+        if awk -v mp="$WORK/vendor-ro" '$2 == mp { found=1 } END { exit !found }' /proc/mounts 2>/dev/null; then
+            umount "$WORK/vendor-ro" 2>/dev/null || true
+        fi
+    fi
+    [ -z "$WORK" ] || rm -rf "$WORK"
+}
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-ui 'YuROM Ultra One UI 9 - SM-G973F - BETA'
-ui 'Clean installation only. No automatic userdata format.'
+# Kill official TWRP 3.7.0_9-1 /sbin/nuker.sh immediately so it cannot touch /vendor.
+setprop ctl.stop nuker 2>/dev/null || true
+if command -v pkill >/dev/null 2>&1; then
+    pkill -9 -f '[n]uker.sh' 2>/dev/null || true
+fi
+for _p in /proc/[0-9]*; do
+    [ -r "$_p/cmdline" ] || continue
+    case "$(tr '\0' ' ' < "$_p/cmdline" 2>/dev/null)" in
+        *nuker.sh*) kill -9 "${_p#/proc/}" 2>/dev/null || true ;;
+    esac
+done
+
+hash_source_part() {
+    _h_part="$1"
+    _h_bytes="$2"
+    _h_cached="$(awk -v p="$_h_part" -v b="$_h_bytes" '$1 == p && $2 == b { print $3; exit }' "$WORK/actual.tsv")"
+    if [ -n "$_h_cached" ]; then
+        return 0
+    fi
+    _h_count="$(awk -v bytes="$_h_bytes" 'BEGIN { print int((bytes+1048575)/1048576) }')"
+    _h_actual="$(dd if="$BLOCK_ROOT/$_h_part" bs=1048576 count="$_h_count" 2>/dev/null | head -c "$_h_bytes" | sha256sum)" ||
+        abort "Cannot read source image: $_h_part"
+    printf '%s\t%s\t%s\n' "$_h_part" "$_h_bytes" "${_h_actual%% *}" >> "$WORK/actual.tsv"
+}
+
+verify_hotfix_vendor_ro() {
+    command -v mount >/dev/null 2>&1 || return 1
+    command -v umount >/dev/null 2>&1 || return 1
+    command -v mkdir >/dev/null 2>&1 || return 1
+    mkdir -p "$WORK/vendor-ro" 2>/dev/null || return 1
+    mount -t ext4 -o ro,noload "$BLOCK_ROOT/vendor" "$WORK/vendor-ro" >/dev/null 2>&1 ||
+        mount -o ro,noload "$BLOCK_ROOT/vendor" "$WORK/vendor-ro" >/dev/null 2>&1 ||
+        return 1
+    _v_ok=0
+    if [ -f "$WORK/vendor-ro/build.prop" ] && [ ! -L "$WORK/vendor-ro/build.prop" ] &&
+       [ -d "$WORK/vendor-ro/etc" ] && [ ! -L "$WORK/vendor-ro/etc" ] &&
+       [ -d "$WORK/vendor-ro/etc/selinux" ] && [ ! -L "$WORK/vendor-ro/etc/selinux" ] &&
+       [ -f "$WORK/vendor-ro/etc/selinux/vendor_sepolicy.cil" ] && [ ! -L "$WORK/vendor-ro/etc/selinux/vendor_sepolicy.cil" ]; then
+        _v_model_ok="$(awk -v m="$EXPECTED_MODEL" 'BEGIN { ok=0; bad=0 } index($0, "ro.product.vendor.model=") == 1 { if ($0 == ("ro.product.vendor.model=" m)) ok=1; else bad=1 } END { print (ok && !bad) ? 1 : 0 }' "$WORK/vendor-ro/build.prop")"
+        _v_inc_ok="$(awk -v pfx="$EXPECTED_VENDOR_PREFIX" 'BEGIN { ok=0; bad=0 } index($0, "ro.vendor.build.version.incremental=") == 1 { if (index($0, "ro.vendor.build.version.incremental=" pfx) == 1) ok=1; else bad=1 } END { print (ok && !bad) ? 1 : 0 }' "$WORK/vendor-ro/build.prop")"
+        _v_cil_sha="$(sha256sum "$WORK/vendor-ro/etc/selinux/vendor_sepolicy.cil" 2>/dev/null)"
+        _v_cil_sha="${_v_cil_sha%% *}"
+        if [ "$_v_model_ok" = 1 ] && [ "$_v_inc_ok" = 1 ]; then
+            case "$_v_cil_sha" in
+                "$VENDOR_HOTFIX_CIL_RELEASED"|"$VENDOR_HOTFIX_CIL_TETHER_R1"|"$VENDOR_HOTFIX_CIL_R37_R7_G970F"|"$VENDOR_HOTFIX_CIL_R37_R7_HRM"|"$VENDOR_HOTFIX_CIL_R37_R8_G970F"|"$VENDOR_HOTFIX_CIL_R37_R8_HRM") _v_ok=1 ;;
+            esac
+        fi
+    fi
+    umount "$WORK/vendor-ro" >/dev/null 2>&1 || abort 'Cannot unmount read-only /vendor after verification.'
+    [ "$_v_ok" = 1 ]
+}
+
+ui 'YuROM Ultra One UI 9 - SM-G973F - TEST BUILD'
+if [ "$UNIFIED" = 1 ]; then
+    ui 'Clean installation or verified upgrade. Userdata is never formatted.'
+else
+    ui 'Clean installation only. No automatic userdata format.'
+fi
 [ -f "$ZIP" ] || abort 'Recovery did not supply a readable ZIP.'
-for tool in getprop unzip sha256sum dd head readlink awk mktemp sync; do
+for tool in getprop unzip sha256sum dd head readlink awk mktemp sync ls; do
     command -v "$tool" >/dev/null 2>&1 || abort "Recovery is missing $tool."
 done
 [ -n "$(getprop ro.twrp.version)" ] || abort 'Install this package from TWRP.'
@@ -31,12 +107,27 @@ case "$loader" in G973FXX[US][G-Z]*) ;; *) abort 'A G973F HWC1-base (revision G)
 case "$(getprop ro.boot.flash.locked):$(getprop ro.boot.vbmeta.device_state)" in
     1:*|*:locked) abort 'An unlocked bootloader is required.' ;;
 esac
-awk -v data="$DATA" '$2 == data && $3 == "ext4" { found=1 } END { exit !found }' "$MOUNTS" ||
-    abort 'Format Data in TWRP, then mount the fresh ext4 /data before installing.'
-for directory in system system_ce system_de misc_ce misc_de user user_de data; do
-    [ ! -e "$DATA/$directory" ] || abort 'Existing Android userdata found. Back up, then use TWRP Format Data first.'
-done
-ui 'Format Data removes apps, accounts and internal-storage files; this ZIP never performs it.'
+if [ "$UNIFIED" = 1 ]; then
+    awk -v data="$DATA" '$2 == data && $3 == "ext4" { found=1 } END { exit !found }' "$MOUNTS" ||
+        abort 'Mount the existing readable ext4 /data in TWRP. This ZIP never formats userdata.'
+    ls -a "$DATA" >/dev/null 2>&1 || abort 'Cannot inspect userdata safely.'
+    # FBE may hide Android directory names; unknown entries are never fresh data.
+    for entry in "$DATA"/* "$DATA"/.[!.]* "$DATA"/..?*; do
+        [ -e "$entry" ] || [ -L "$entry" ] || continue
+        case "${entry##*/}" in
+            lost+found|media|yurom_ota) [ -d "$entry" ] && [ ! -L "$entry" ] && continue ;;
+        esac
+        INSTALL_MODE=upgrade
+        break
+    done
+else
+    awk -v data="$DATA" '$2 == data && $3 == "ext4" { found=1 } END { exit !found }' "$MOUNTS" ||
+        abort 'Format Data in TWRP, then mount the fresh ext4 /data before installing.'
+    for directory in system system_ce system_de misc_ce misc_de user user_de data; do
+        [ ! -e "$DATA/$directory" ] || abort 'Existing Android userdata found. Back up, then use TWRP Format Data first.'
+    done
+    ui 'Format Data removes apps, accounts and internal-storage files; this ZIP never performs it.'
+fi
 WORK="$(mktemp -d /tmp/artisan-install.XXXXXX)" || abort 'Cannot create temporary installer directory.'
 unzip -p "$ZIP" artisan/partitions.tsv > "$WORK/partitions.tsv" || abort 'Cannot read partition manifest.'
 unzip -p "$ZIP" artisan/chunks.tsv > "$WORK/chunks.tsv" || abort 'Cannot read image manifest.'
@@ -61,7 +152,7 @@ awk '
     }
 ' "$WORK/partitions.tsv" "$WORK/chunks.tsv" || abort 'Invalid image topology or manifest.'
 
-# Compare sector strings, not byte-sized shell integers. All checks and all
+# Use awk for capacities beyond signed 32-bit shell arithmetic. All checks and
 # payload hashes complete before the first partition write.
 while read -r part bytes expected; do
     node="$BLOCK_ROOT/$part"
@@ -69,7 +160,15 @@ while read -r part bytes expected; do
     real="$(readlink -f "$node")" || abort "Cannot resolve $part."
     dev="${real##*/}"
     sectors="$(cat "$SYS_BLOCK/$dev/size" 2>/dev/null)"
-    [ "$sectors" = "$expected" ] || abort "Unsupported $part partition size. This package does not repartition."
+    case "$part" in
+        system|vendor)
+            awk -v actual="$sectors" -v minimum="$expected" 'BEGIN {
+                if (actual !~ /^[0-9]+$/ || length(actual)>12) exit 1
+                exit !(actual>=minimum)
+            }' || abort "Unsupported $part partition size: found $sectors sectors; at least $expected required."
+            ;;
+        *) [ "$sectors" = "$expected" ] || abort "Unsupported $part partition size. This package does not repartition." ;;
+    esac
     [ ! -f "$WORK/device-$dev" ] || abort 'Two image targets resolve to the same block device.'
     : > "$WORK/device-$dev"
     while read -r source point rest; do
@@ -78,6 +177,83 @@ while read -r part bytes expected; do
         case "$point" in /system|/system_root|/vendor) abort "Unmount $point in TWRP before installing." ;; esac
     done < "$MOUNTS"
 done < "$WORK/partitions.tsv"
+if [ "$UNIFIED" = 1 ]; then
+    unzip -p "$ZIP" artisan/upgrade-sources.tsv > "$WORK/upgrade-sources.tsv" || abort 'Cannot read upgrade source contract.'
+    awk '
+        NR==FNR { capacity[$1]=$3*512; next }
+        {
+            if (NF!=4 || length($1)>48 || $1 !~ /^[A-Za-z0-9][A-Za-z0-9._-]*$/ ||
+                !($2 in capacity) ||
+                $3 !~ /^[0-9]+$/ || length($3)>12 || $3<=0 || $3>capacity[$2] ||
+                length($4)!=64 || $4 !~ /^[0-9a-f]+$/) exit 1
+            s=$1; p=$2
+            if (!(s in sources)) { sources[s]=1; source_count++ }
+            if (p == "boot") {
+                if (seen_boot[s ":" $4]++) exit 1
+                if (!((s ":" p) in have_part)) { have_part[s ":" p]=1; part_count[s]++ }
+            } else {
+                if ((s ":" p) in have_part) exit 1
+                have_part[s ":" p]=1
+                part_count[s]++
+            }
+        }
+        END {
+            if (source_count < 1) exit 1
+            for (s in sources) {
+                if (part_count[s] != 6) exit 1
+            }
+        }
+    ' "$WORK/partitions.tsv" "$WORK/upgrade-sources.tsv" || abort 'Invalid upgrade source contract.'
+    if [ "$INSTALL_MODE" = upgrade ]; then
+        ui 'Existing userdata found. Checking the complete known source before any write.'
+        : > "$WORK/actual.tsv"
+        awk '!seen[$1]++ { print $1 }' "$WORK/upgrade-sources.tsv" > "$WORK/candidates.txt"
+        for _check_part in vbmeta dtb dtbo boot system; do
+            awk -v p="$_check_part" '
+                NR==FNR { cand[$1]=1; next }
+                ($1 in cand) && $2 == p && !seen[$3]++ { print $3 }
+            ' "$WORK/candidates.txt" "$WORK/upgrade-sources.tsv" > "$WORK/sizes.txt"
+            while read -r _bytes; do
+                [ -n "$_bytes" ] || continue
+                hash_source_part "$_check_part" "$_bytes"
+            done < "$WORK/sizes.txt"
+            awk -v p="$_check_part" '
+                FILENAME == ARGV[1] { actual[$1 ":" $2] = $3; next }
+                FILENAME == ARGV[2] { cand[$1] = 1; next }
+                ($1 in cand) && $2 == p {
+                    if (actual[$2 ":" $3] == $4 && !matched[$1]++) print $1
+                }
+            ' "$WORK/actual.tsv" "$WORK/candidates.txt" "$WORK/upgrade-sources.tsv" > "$WORK/candidates.next"
+            cat "$WORK/candidates.next" > "$WORK/candidates.txt"
+            if [ ! -s "$WORK/candidates.txt" ]; then
+                abort "Source image mismatch: $_check_part. Unknown or partially flashed sources are not supported; userdata was not changed."
+            fi
+        done
+        awk '
+            NR==FNR { cand[$1]=1; next }
+            ($1 in cand) && $2 == "vendor" && !seen[$3]++ { print $3 }
+        ' "$WORK/candidates.txt" "$WORK/upgrade-sources.tsv" > "$WORK/sizes.txt"
+        while read -r _bytes; do
+            [ -n "$_bytes" ] || continue
+            hash_source_part vendor "$_bytes"
+        done < "$WORK/sizes.txt"
+        MATCHED_SOURCE="$(awk '
+            FILENAME == ARGV[1] { actual[$1 ":" $2] = $3; next }
+            FILENAME == ARGV[2] { cand[$1] = 1; next }
+            ($1 in cand) && $2 == "vendor" && actual[$2 ":" $3] == $4 { print $1; exit }
+        ' "$WORK/actual.tsv" "$WORK/candidates.txt" "$WORK/upgrade-sources.tsv")"
+        if [ -n "$MATCHED_SOURCE" ]; then
+            ui "Verified source: $MATCHED_SOURCE. Apps, accounts and FBE data will be preserved."
+        elif verify_hotfix_vendor_ro; then
+            MATCHED_SOURCE="$(awk 'NR==1 { print; exit }' "$WORK/candidates.txt")"
+            ui "Verified source: $MATCHED_SOURCE (read-only /vendor hotfix verified). Apps, accounts and FBE data will be preserved."
+        else
+            abort 'Source image mismatch: vendor. Unknown or partially flashed sources are not supported; userdata was not changed.'
+        fi
+    else
+        ui 'Fresh userdata detected. Using the clean-install path without formatting.'
+    fi
+fi
 ui 'Checking every image chunk before flashing. This can take several minutes.'
 while read -r part offset bytes expected entry; do
     actual="$(unzip -p "$ZIP" "$entry" | sha256sum)" || abort "Cannot read $entry."

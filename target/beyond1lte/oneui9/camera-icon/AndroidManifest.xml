@@ -1,0 +1,6 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.artisanrom.s10.camera.icon" android:versionCode="1" android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="28" />
+    <application android:hasCode="false" />
+    <overlay android:targetPackage="com.sec.android.app.camera" android:isStatic="true" android:priority="1" />
+</manifest>

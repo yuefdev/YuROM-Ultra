@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Pack experimental S10 images and verify capacity, files and Android labels."""
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -10,11 +11,41 @@ import re
 import subprocess
 import tempfile
 from s10_models import MODELS, layout_for
+from prepare_oneui9_s10_candidate import INIT_ENFORCING_SHA256
+from s10_pde_storage import verify_configuration as verify_pde_storage
 
 
 def digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def check_no_forbidden_vendor_adb_files(vendor_root: Path) -> None:
+    """Reject any test-PC ADB enrolment key or init hook under vendor/etc or vendor/etc/init."""
+    hits = []
+    for sub in ("etc", "etc/init"):
+        sd = vendor_root / sub
+        if sd.is_dir():
+            for child in sorted(sd.iterdir()):
+                low = child.name.lower()
+                if "adbkey" in low or "pc-adbkey" in low:
+                    hits.append(str(child.relative_to(vendor_root)))
+    if hits:
+        raise RuntimeError(f"Forbidden test-PC ADB enrolment file(s) found in vendor: {', '.join(hits)}")
+
+
+def verify_root_label(source, packed, attribute="security.selinux"):
+    """The packed filesystem root must carry the candidate root's label; an unlabeled /vendor fails early boot."""
+    def label(path):
+        try:
+            return os.getxattr(path, attribute)
+        except OSError as error:
+            if error.errno != errno.ENODATA:
+                raise
+            return None
+    expected = label(source)
+    if expected is None or label(packed) != expected:
+        raise RuntimeError("SELinux label of the packed filesystem root is missing or differs from the candidate")
 
 
 def main():
@@ -30,8 +61,17 @@ def main():
     if manifest.get("kind") != "experimental-oneui9-s10-merged-system-with-hwc1-vendor" or manifest.get("model") not in MODELS:
         parser.error("The original-layout experimental S10 candidate is required")
     model = manifest["model"]
-    if manifest.get("stock_build") != MODELS[model]["build"] or (model != "SM-G973F" and manifest.get("kernel", {}).get("model") != model):
+    kernel = manifest.get("kernel", {})
+    if (manifest.get("stock_build") != MODELS[model]["build"]
+            or ((model != "SM-G973F" or "model" in kernel) and kernel.get("model") != model)):
         parser.error("The candidate must use its model's registered stock vendor and kernel")
+    init = args.candidate / "tree/system/bin/init"
+    if (init.is_symlink() or not init.is_file() or digest(init) != INIT_ENFORCING_SHA256
+            or manifest.get("init_enforcement_restoration", {}).get("sha256") != INIT_ENFORCING_SHA256):
+        raise RuntimeError("The verified Enforcing init repair is required before packing")
+    verify_pde_storage(args.candidate / 'tree/system', manifest)
+    if (args.candidate / "vendor").is_dir():
+        check_no_forbidden_vendor_adb_files(args.candidate / "vendor")
     if any((args.candidate / name).exists() for name in ("system.img", "images.json")) or ((args.candidate / "vendor.img").exists() and not args.reuse_vendor_sha256):
         parser.error("Completed or incomplete candidate images must not be overwritten")
     layout = layout_for(model)
@@ -69,6 +109,7 @@ def main():
                   "system/etc/floating_feature.xml", "system/etc/init/hw/init.usb.rc", "system/etc/ueventd.rc")),
             ("vendor", "ext4", vendor_image, args.candidate / "vendor", (
                 "build.prop", "etc/selinux/precompiled_sepolicy", "etc/selinux/precompiled_sepolicy.plat_sepolicy_and_mapping.sha256",
+                "etc/selinux/vendor_sepolicy.cil",
                 "etc/vintf/manifest.xml", "etc/fstab.exynos9820", "bin/hw/android.hardware.audio.service"))):
             mount = root / name
             mount.mkdir()
@@ -78,9 +119,12 @@ def main():
                 if name == "system" and (expected_root / "adb_keys").is_file():
                     paths += ("adb_keys",)
                 if name == "system":
-                    for integration in ("samsung_camera_integration", "google_photos_integration", "s10_media_compatibility", "s10_personal_data_compatibility", "telemetry", "s10_display_defaults", "yurom_branding"):
+                    for integration in ("samsung_camera_integration", "google_photos_integration", "s10_media_compatibility", "s10_media_retriever_compatibility", "s10_personal_data_compatibility", "s10_pde_storage", "s10_webview", "telemetry", "s10_display_defaults", "yurom_branding", "s10_camera_icon", "s10_bluetooth_compatibility", "s10_samsung_apps", "s10_tethering_provider", "s10_ril_profiles", "s10_hdr_compatibility", "s10_eye_comfort_features", "s10_modern_camera", "s10_enforcing_contexts", "s10_ims_mapping", "s10_secure_storage_mapping", "s10_surfaceflinger_cpuset", "s10_nfc_compatibility", "s10_hfr_compatibility"):
                         if manifest.get(integration):
                             paths += tuple("system/" + relative for relative in manifest[integration]["files"])
+                            for relative in manifest[integration].get("removed_files", []):
+                                if (mount / "system" / relative).exists() or (mount / "system" / relative).is_symlink():
+                                    raise RuntimeError("Removed integration file remains in the system image: " + relative)
                     if manifest.get("artisan_control"):
                         paths += ("system/framework/framework.jar", "system/framework/services.jar",
                                   "system/priv-app/SecSettings/SecSettings.apk",
@@ -91,11 +135,18 @@ def main():
                     if manifest.get("s10_hdmi_audio_compatibility"):
                         paths += tuple("system/" + relative for relative in manifest["s10_hdmi_audio_compatibility"]["policy_files"])
                 if name == "vendor":
-                    for integration in ("s10_native_zygote_compatibility", "s10_legacy_scheduler_compatibility", "s10_boot_performance"):
+                    for integration in ("s10_native_zygote_compatibility", "s10_legacy_scheduler_compatibility", "s10_boot_performance", "s10_vibrator_compatibility"):
                         if manifest.get(integration):
                             paths += tuple(manifest[integration]["files"])
+                            for relative in manifest[integration].get("removed_files", []):
+                                if (mount / relative).exists() or (mount / relative).is_symlink():
+                                    raise RuntimeError("Removed integration file remains in the vendor image: " + relative)
                     if manifest.get("s10_hdmi_audio_compatibility"):
                         paths += ("lib/hw/audio.primary.exynos9820.so",)
+                if name == "vendor":
+                    check_no_forbidden_vendor_adb_files(mount)
+                    verify_root_label(expected_root, mount)
+                    comparisons.append("vendor/<root-label>")
                 for relative in paths:
                     source = expected_root / relative
                     if not source.is_file():
@@ -120,6 +171,8 @@ def main():
     for name, path in (("system", system_image), ("vendor", vendor_image)):
         result["images"][path.name] = {"size": path.stat().st_size, "sha256": digest(path),
                                       "partition_capacity": layout["partitions"][name]["bytes"]}
+    if manifest.get('s10_pde_storage'):
+        result['images']['system.img']['s10_pde_storage'] = manifest['s10_pde_storage']
     with (args.candidate / "images.json").open("x") as stream:
         json.dump(result, stream, indent=2)
         stream.write("\n")

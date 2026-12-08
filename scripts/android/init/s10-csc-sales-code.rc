@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The Exynos S10 bootloader supplies the device CSC through androidboot.carrierid.
+# Samsung's SemSystemProperties reads the corresponding platform sales property.
+on init && property:ro.boot.carrierid=*
+    setprop ro.csc.sales_code ${ro.boot.carrierid}

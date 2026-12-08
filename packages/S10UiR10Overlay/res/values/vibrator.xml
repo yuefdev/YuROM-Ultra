@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Softened 6-step Exynos linear LRA vibration magnitude tables [0..10000] -->
+    <integer-array name="config_valuesOfDefaultMagnitudeLevel">
+        <item>0</item>
+        <item>1250</item>
+        <item>2900</item>
+        <item>4600</item>
+        <item>6400</item>
+        <item>8200</item>
+    </integer-array>
+    <integer-array name="config_valuesOfDefaultMagnitudeLevelFrequency">
+        <item>0</item>
+        <item>1250</item>
+        <item>2900</item>
+        <item>4600</item>
+        <item>6400</item>
+        <item>8200</item>
+    </integer-array>
+    <integer-array name="config_valuesOfDefaultTouchMagnitudeLevel">
+        <item>0</item>
+        <item>1000</item>
+        <item>2200</item>
+        <item>3500</item>
+        <item>5100</item>
+        <item>6800</item>
+    </integer-array>
+    <integer-array name="config_valuesOfDefaultTouchMagnitudeLevelFrequency">
+        <item>0</item>
+        <item>1000</item>
+        <item>2200</item>
+        <item>3500</item>
+        <item>5100</item>
+        <item>6800</item>
+    </integer-array>
+
+    <!-- Calm initial default vibration intensities (within 0..3 AOSP / 0..5 Samsung scale) -->
+    <integer name="config_defaultAlarmVibrationIntensity">2</integer>
+    <integer name="config_defaultHapticFeedbackIntensity">2</integer>
+    <integer name="config_defaultKeyboardVibrationIntensity">1</integer>
+    <integer name="config_defaultMediaVibrationIntensity">2</integer>
+    <integer name="config_defaultNotificationVibrationIntensity">2</integer>
+    <integer name="config_defaultRingVibrationIntensity">2</integer>
+    <integer name="config_defaultVibrationAmplitude">180</integer>
+</resources>

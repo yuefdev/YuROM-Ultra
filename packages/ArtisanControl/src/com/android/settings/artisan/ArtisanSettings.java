@@ -2,25 +2,24 @@
 package com.android.settings.artisan;
 
 import android.app.Activity;
-import android.content.Context;
-import android.content.pm.PackageManager;
 import android.app.AlertDialog;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
-import android.os.Handler;
-import android.os.Looper;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputType;
-import android.view.View;
-import android.widget.EditText;
 import android.widget.ArrayAdapter;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
@@ -42,6 +41,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -66,10 +66,17 @@ public final class ArtisanSettings extends SettingsPreferenceFragment {
     @Override public int getMetricsCategory(){return 0;}
     public static void homepage(SettingsPreferenceFragment fragment){
         PreferenceScreen screen=fragment.getPreferenceScreen();
-        if(screen==null || screen.findPreference("artisan_control")!=null)return;
-        SecPreference entry=new SecPreference(fragment.getContext(),null);
+        if(screen==null)return;
+        Context c=fragment.getContext();
+        String summary=ArtisanI18n.pick(c,"Ekran, bildirim, başlatıcı ve sistem özelleştirmeleri",
+                "Display, notification, launcher, and system customizations",
+                "Personnalisations d'écran, de notifications, de lanceur et du système",
+                "Dostosowania ekranu, powiadomień, launchera i systemu");
+        Preference existing=screen.findPreference("artisan_control");
+        if(existing!=null){existing.setSummary(summary);return;}
+        SecPreference entry=new SecPreference(c,null);
         entry.setKey("artisan_control");entry.setTitle(Config.BRAND);
-        entry.setSummary("Ekran, bildirim, başlatıcı ve sistem özelleştirmeleri");
+        entry.setSummary(summary);
         entry.setIcon(android.R.drawable.ic_menu_manage);entry.setFragment(FRAGMENT);
         Preference advanced=screen.findPreference("useful_feature");
         entry.setOrder(advanced==null?90:advanced.getOrder()+1);screen.addPreference(entry);
@@ -90,15 +97,27 @@ public final class ArtisanSettings extends SettingsPreferenceFragment {
     private SharedPreferences getSharedPreferences(String name,int mode){return getContext().getSharedPreferences("artisan_control_"+name,mode);}
     private void runOnUiThread(Runnable task){if(getActivity()!=null)getActivity().runOnUiThread(task);}
     private int dp(int n){return Math.round(n*getContext().getResources().getDisplayMetrics().density);}
+    private String localizedSection(String canonical){
+        if(canonical==null)return Config.BRAND;
+        for(int i=0;i<catalogue.length();i++){
+            JSONObject f=catalogue.optJSONObject(i);
+            if(f!=null&&canonical.equals(f.optString("section")))return ArtisanI18n.field(getContext(),f,"section");
+        }
+        return canonical;
+    }
     private void render(String selected) throws Exception {
-        section=selected;getActivity().setTitle(selected==null?Config.BRAND:selected);
+        section=selected;getActivity().setTitle(localizedSection(selected));
         content=getPreferenceManager().createPreferenceScreen(getContext());
         if(selected==null){
-            Set<String> sections=new LinkedHashSet<>();
-            for(int i=0;i<catalogue.length();i++)sections.add(catalogue.getJSONObject(i).getString("section"));
-            for(String name:sections){
-                Preference category=new SecPreference(getContext(),null);category.setKey("artisan_section_"+sectionsIndex(name));
-                category.setTitle(name);category.setFragment(FRAGMENT);category.getExtras().putString("section",name);
+            Map<String,String> sections=new LinkedHashMap<>();
+            for(int i=0;i<catalogue.length();i++){
+                JSONObject f=catalogue.getJSONObject(i);
+                String name=f.getString("section");
+                if(!sections.containsKey(name))sections.put(name,ArtisanI18n.field(getContext(),f,"section"));
+            }
+            for(Map.Entry<String,String> entry:sections.entrySet()){
+                Preference category=new SecPreference(getContext(),null);category.setKey("artisan_section_"+sectionsIndex(entry.getKey()));
+                category.setTitle(entry.getValue());category.setFragment(FRAGMENT);category.getExtras().putString("section",entry.getKey());
                 content.addPreference(category);
             }
             Preference github=new SecPreference(getContext(),null);
@@ -121,8 +140,8 @@ public final class ArtisanSettings extends SettingsPreferenceFragment {
                 preference=new SecPreference(getContext(),null);
                 preference.setOnPreferenceClickListener(view->{if("action".equals(type))action(feature.optString("action"));else edit(feature);return true;});
             }
-            preference.setKey(key);preference.setTitle(feature.getString("label"));preference.setIconSpaceReserved(false);
-            preference.setSummary("action".equals(type)||"bool".equals(type)?feature.optString("description",""):summary(feature));
+            preference.setKey(key);preference.setTitle(ArtisanI18n.field(getContext(),feature,"label"));preference.setIconSpaceReserved(false);
+            preference.setSummary("action".equals(type)||"bool".equals(type)?ArtisanI18n.field(getContext(),feature,"description"):summary(feature));
             preference.setEnabled(supported(feature));content.addPreference(preference);
         }
         setPreferenceScreen(content);
@@ -139,20 +158,50 @@ public final class ArtisanSettings extends SettingsPreferenceFragment {
     }
     private String raw(JSONObject f)throws Exception{
         String key=f.getString("key"),space=f.optString("namespace","global");
+        if("sysprop".equals(space))return sysprop(key,"bool".equals(f.optString("type")));
         if("system".equals(space)||"secure".equals(space))return nativeValue(space,key);
         return Settings.Global.getString(getContentResolver(),key);
     }
     private String nativeValue(String space,String key)throws Exception{
         return "system".equals(space)?Settings.System.getString(getContentResolver(),key):Settings.Secure.getString(getContentResolver(),key);
     }
+    private static String sysprop(String key,boolean isBool)throws Exception{
+        Class<?> sp=Class.forName("android.os.SystemProperties");
+        String val=(String)sp.getMethod("get",String.class,String.class).invoke(null,key,"");
+        if(val==null)return null;
+        val=val.trim();
+        if(val.isEmpty())return null;
+        if(isBool){
+            if("true".equalsIgnoreCase(val)||"1".equals(val)||"yes".equalsIgnoreCase(val)||"on".equalsIgnoreCase(val))return "1";
+            if("false".equalsIgnoreCase(val)||"0".equals(val)||"no".equalsIgnoreCase(val)||"off".equalsIgnoreCase(val))return "0";
+        }
+        return val;
+    }
+    private static void setSysprop(String key,String value)throws Exception{
+        try{Class.forName("android.os.SystemProperties").getMethod("set",String.class,String.class).invoke(null,key,value);}
+        catch(java.lang.reflect.InvocationTargetException e){Throwable cause=e.getCause();throw cause instanceof Exception?(Exception)cause:new IllegalStateException(e);}
+    }
     private String value(JSONObject f)throws Exception{String v=raw(f);return v==null?f.optString("default",""):v;}
     private String summary(JSONObject f)throws Exception{
-        String v=value(f);if("packages".equals(f.getString("type")))return v.isEmpty()?"Uygulama seçilmedi":v.split(",").length+" uygulama";
-        if("profiles".equals(f.getString("type")))return new JSONObject(v).length()+" uygulama profili";
-        return f.has("choices")?f.getJSONObject("choices").optString(v,v):v.isEmpty()?"Sistem varsayılanı":v;
+        Context c=getContext();
+        String v=value(f);
+        if("packages".equals(f.getString("type"))){
+            if(v.isEmpty())return ArtisanI18n.pick(c,"Uygulama seçilmedi","No apps selected","Aucune application sélectionnée","Nie wybrano aplikacji");
+            int n=v.split(",").length;
+            String plUnit=n==1?" aplikacja":(n%10>=2&&n%10<=4&&(n%100<10||n%100>=20)?" aplikacje":" aplikacji");
+            return n+ArtisanI18n.pick(c," uygulama",n==1?" app":" apps",n==1?" application":" applications",plUnit);
+        }
+        if("profiles".equals(f.getString("type"))){
+            int n=new JSONObject(v).length();
+            String plProf=n==1?" profil aplikacji":(n%10>=2&&n%10<=4&&(n%100<10||n%100>=20)?" profile aplikacji":" profili aplikacji");
+            return n+ArtisanI18n.pick(c," uygulama profili",n==1?" app profile":" app profiles",n==1?" profil d'application":" profils d'application",plProf);
+        }
+        JSONObject ch=ArtisanI18n.choices(c,f);
+        return ch!=null?ch.optString(v,v):v.isEmpty()?ArtisanI18n.pick(c,"Sistem varsayılanı","System default","Par défaut du système","Domyślne systemowe"):v;
     }
     private void write(JSONObject f,String value)throws Exception{
         String key=f.getString("key"),space=f.optString("namespace","global");boolean ok;
+        if("sysprop".equals(space)){String target=value==null?f.optString("default","1"):value;setSysprop(key,target);return;}
         if("system".equals(space))ok=Settings.System.putString(getContentResolver(),key,value);
         else if("secure".equals(space))ok=Settings.Secure.putString(getContentResolver(),key,value);
         else ok=Settings.Global.putString(getContentResolver(),key,value);
@@ -180,22 +229,36 @@ public final class ArtisanSettings extends SettingsPreferenceFragment {
     }
     private void edit(JSONObject f){
         try{
+            Context c=getContext();
+            String cancel=ArtisanI18n.pick(c,"İptal","Cancel","Annuler","Anuluj");
+            String saveLabel=ArtisanI18n.pick(c,"Kaydet","Save","Enregistrer","Zapisz");
+            String title=ArtisanI18n.field(c,f,"label");
             String type=f.getString("type");
             if("packages".equals(type)){packages(f);return;}
             if("choice".equals(type)){
-                JSONObject choices=f.getJSONObject("choices");List<String> keys=new ArrayList<>();choices.keys().forEachRemaining(keys::add);
-                String[] labels=new String[keys.size()];for(int i=0;i<labels.length;i++)labels[i]=choices.getString(keys.get(i));
-                new AlertDialog.Builder(getContext()).setTitle(f.getString("label")).setSingleChoiceItems(labels,keys.indexOf(value(f)),
-                    (dialog,which)->{save(f,keys.get(which));dialog.dismiss();}).setNegativeButton("İptal",null).show();return;
+                JSONObject canonical=f.getJSONObject("choices");
+                JSONObject localized=ArtisanI18n.choices(c,f);
+                List<String> keys=new ArrayList<>();canonical.keys().forEachRemaining(keys::add);
+                String[] labels=new String[keys.size()];
+                for(int i=0;i<labels.length;i++){
+                    String k=keys.get(i);
+                    labels[i]=localized!=null?localized.optString(k,canonical.getString(k)):canonical.getString(k);
+                }
+                new AlertDialog.Builder(c).setTitle(title).setSingleChoiceItems(labels,keys.indexOf(value(f)),
+                    (dialog,which)->{save(f,keys.get(which));dialog.dismiss();}).setNegativeButton(cancel,null).show();return;
             }
-            EditText input=new EditText(getContext());input.setText(value(f));input.setSelectAllOnFocus(true);input.setPadding(dp(18),dp(12),dp(18),dp(12));
+            EditText input=new EditText(c);input.setText(value(f));input.setSelectAllOnFocus(true);input.setPadding(dp(18),dp(12),dp(18),dp(12));
             if("number".equals(type)||"decimal".equals(type))input.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_SIGNED|InputType.TYPE_NUMBER_FLAG_DECIMAL);
             else if("profiles".equals(type)){input.setMinLines(8);input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE);}
-            new AlertDialog.Builder(getContext()).setTitle(f.getString("label")).setView(input).setPositiveButton("Kaydet",(dialog,which)->save(f,input.getText().toString().trim()))
-                    .setNegativeButton("İptal",null).show();
+            new AlertDialog.Builder(c).setTitle(title).setView(input).setPositiveButton(saveLabel,(dialog,which)->save(f,input.getText().toString().trim()))
+                    .setNegativeButton(cancel,null).show();
         }catch(Exception e){error(e);}
     }
     private void packages(JSONObject f){
+        Context c=getContext();
+        String title=ArtisanI18n.field(c,f,"label");
+        String saveLabel=ArtisanI18n.pick(c,"Kaydet","Save","Enregistrer","Zapisz");
+        String cancel=ArtisanI18n.pick(c,"İptal","Cancel","Annuler","Anuluj");
         worker.execute(()->{try{
             List<ApplicationInfo> apps=new ArrayList<>(getPackageManager().getInstalledApplications(0));
             apps.removeIf(a->a.uid<10000||Config.PACKAGE.equals(a.packageName)||Config.SETTINGS.equals(a.packageName));
@@ -203,9 +266,9 @@ public final class ArtisanSettings extends SettingsPreferenceFragment {
             Set<String> chosen=new LinkedHashSet<>();Collections.addAll(chosen,value(f).split(","));chosen.remove("");
             String[] labels=new String[apps.size()];boolean[] checks=new boolean[apps.size()];
             for(int i=0;i<apps.size();i++){ApplicationInfo a=apps.get(i);labels[i]=getPackageManager().getApplicationLabel(a)+"\n"+a.packageName;checks[i]=chosen.contains(a.packageName);}
-            runOnUiThread(()->new AlertDialog.Builder(getContext()).setTitle(f.optString("label")).setMultiChoiceItems(labels,checks,(dialog,which,checked)->{
+            runOnUiThread(()->new AlertDialog.Builder(getContext()).setTitle(title).setMultiChoiceItems(labels,checks,(dialog,which,checked)->{
                 if(checked)chosen.add(apps.get(which).packageName);else chosen.remove(apps.get(which).packageName);
-            }).setPositiveButton("Kaydet",(dialog,which)->save(f,String.join(",",chosen))).setNegativeButton("İptal",null).show());
+            }).setPositiveButton(saveLabel,(dialog,which)->save(f,String.join(",",chosen))).setNegativeButton(cancel,null).show());
         }catch(Exception e){runOnUiThread(()->error(e));}});
     }
     public static void validate(JSONObject f,String value)throws Exception{
@@ -231,57 +294,107 @@ public final class ArtisanSettings extends SettingsPreferenceFragment {
     }
     private void action(String name){
         try{
+            Context c=getContext();
+            String cancel=ArtisanI18n.pick(c,"İptal","Cancel","Annuler","Anuluj");
+            String ok=ArtisanI18n.pick(c,"Tamam","OK","OK","OK");
             switch(name){
                 case "power":power();break;
+                case "updater":openUpdater();break;
                 case "audio_output":audioOutput();break;
-                case "overclock":performanceDialog=new PerformanceControl(getContext(),worker).show();break;
-                case "telemetry":telemetryDialog=new TelemetryControl(getContext(),worker).show();break;
+                case "overclock":performanceDialog=new PerformanceControl(c,worker).show();break;
+                case "telemetry":telemetryDialog=new TelemetryControl(c,worker).show();break;
                 case "launcher":getActivity().startActivity(new Intent(Settings.ACTION_HOME_SETTINGS));break;
                 case "export":create(EXPORT,"yurom-control.json","application/json");break;
                 case "import":open(IMPORT,"application/json");break;
                 case "home_export":create(HOME_EXPORT,"yurom-launcher.zip","application/zip");break;
-                case "home_import":new AlertDialog.Builder(getContext()).setMessage("Başlatıcının mevcut düzeni değişecek. Önce mevcut düzeni yedekle. Yalnız aynı başlatıcı sürümünün yedeği kabul edilir.")
-                        .setPositiveButton("Yedeği seç",(d,w)->open(HOME_IMPORT,"application/zip")).setNegativeButton("İptal",null).show();break;
-                case "restart_home":background("Başlatıcı yeniden açıldı",()->broker("restart-home",null));break;
+                case "home_import":new AlertDialog.Builder(c).setMessage(ArtisanI18n.pick(c,
+                        "Başlatıcının mevcut düzeni değişecek. Önce mevcut düzeni yedekle. Yalnız aynı başlatıcı sürümünün yedeği kabul edilir.",
+                        "Your current launcher layout will be replaced. Back up your current layout first. Only backups from the same launcher version are accepted.",
+                        "La disposition actuelle du lanceur sera remplacée. Sauvegardez d'abord votre disposition actuelle. Seules les sauvegardes de la même version du lanceur sont acceptées.",
+                        "Obecny układ launchera zostanie zastąpiony. Najpierw utwórz kopię zapasową obecnego układu. Akceptowane są wyłącznie kopie z tej samej wersji launchera."))
+                        .setPositiveButton(ArtisanI18n.pick(c,"Yedeği seç","Choose backup","Choisir la sauvegarde","Wybierz kopię"),(d,w)->open(HOME_IMPORT,"application/zip")).setNegativeButton(cancel,null).show();break;
+                case "restart_home":background(ArtisanI18n.pick(c,"Başlatıcı yeniden açıldı","Launcher restarted","Lanceur redémarré","Launcher uruchomiony ponownie"),()->broker("restart-home",null));break;
                 case "performance":worker.execute(()->{try{String result=new String(broker("performance",null),StandardCharsets.UTF_8);
-                    runOnUiThread(()->new AlertDialog.Builder(getContext()).setTitle("Canlı cihaz bilgileri").setMessage(result).setPositiveButton("Tamam",null).show());}
+                    runOnUiThread(()->new AlertDialog.Builder(getContext()).setTitle(ArtisanI18n.pick(getContext(),"Canlı cihaz bilgileri","Live device info","Infos appareil en direct","Informacje o urządzeniu na żywo"))
+                        .setMessage(result).setPositiveButton(ok,null).show());}
                     catch(Exception e){runOnUiThread(()->error(e));}});break;
-                case "reset":new AlertDialog.Builder(getContext()).setMessage("YuROM ayarları ilk değerlerine dönecek. Başlatıcı verileri silinmez.")
-                        .setPositiveButton("Sıfırla",(d,w)->reset()).setNegativeButton("İptal",null).show();break;
+                case "reset":new AlertDialog.Builder(c).setMessage(ArtisanI18n.pick(c,
+                        "YuROM ayarları ilk değerlerine dönecek. Başlatıcı verileri silinmez.",
+                        "YuROM settings will be restored to their defaults. Launcher data will not be deleted.",
+                        "Les paramètres YuROM seront réinitialisés par défaut. Les données du lanceur ne seront pas supprimées.",
+                        "Ustawienia YuROM zostaną przywrócone do domyślnych. Dane launchera nie zostaną usunięte."))
+                        .setPositiveButton(ArtisanI18n.pick(c,"Sıfırla","Reset","Réinitialiser","Resetuj"),(d,w)->reset()).setNegativeButton(cancel,null).show();break;
             }
         }catch(Exception e){error(e);}
     }
+    private void openUpdater(){
+        Context c=getContext();
+        if(c==null)return;
+        try{
+            Intent intent=new Intent().setClassName("com.yurom.updater","com.yurom.updater.MainActivity")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getActivity().startActivity(intent);
+        }catch(Exception e){
+            new AlertDialog.Builder(c)
+                .setTitle(ArtisanI18n.pick(c,"YuROM Güncelleyici","YuROM Updater","YuROM Updater","Aktualizator YuROM"))
+                .setMessage(ArtisanI18n.pick(c,
+                        "YuROM Güncelleyici (com.yurom.updater) henüz yüklü değil. Güncelleme denetlemek için YuROM_Updater APK paketini yükleyin.",
+                        "YuROM Updater (com.yurom.updater) is not installed yet. Install the YuROM_Updater APK to check for OTA releases and hotfixes.",
+                        "YuROM Updater (com.yurom.updater) n'est pas encore installé. Installez l'APK YuROM_Updater pour vérifier les mises à jour OTA.",
+                        "Aktualizator YuROM (com.yurom.updater) nie jest jeszcze zainstalowany. Zainstaluj pakiet YuROM_Updater APK, aby sprawdzać aktualizacje OTA i poprawki."))
+                .setPositiveButton(ArtisanI18n.pick(c,"Tamam","OK","OK","OK"),null).show();
+        }
+    }
     private void power(){
-        String[] names={"Yeniden başlat","Recovery","Download modu","Kapat"};String[] commands={"reboot","recovery","download","shutdown"};
-        new AlertDialog.Builder(getContext()).setTitle("Güç menüsü").setItems(names,(dialog,which)->new AlertDialog.Builder(getContext())
-            .setMessage(names[which]+" işlemi şimdi uygulanacak.").setPositiveButton("Uygula",(d,w)->background("İşlem gönderildi",()->broker(commands[which],null)))
-            .setNegativeButton("İptal",null).show()).setNegativeButton("İptal",null).show();
+        Context c=getContext();
+        String[] names={
+            ArtisanI18n.pick(c,"Yeniden başlat","Restart","Redémarrer","Uruchom ponownie"),
+            ArtisanI18n.pick(c,"Recovery","Recovery","Recovery","Recovery"),
+            ArtisanI18n.pick(c,"Download modu","Download mode","Mode Download","Tryb Download"),
+            ArtisanI18n.pick(c,"Kapat","Power off","Éteindre","Wyłącz")
+        };
+        String[] commands={"reboot","recovery","download","shutdown"};
+        String cancel=ArtisanI18n.pick(c,"İptal","Cancel","Annuler","Anuluj");
+        new AlertDialog.Builder(c).setTitle(ArtisanI18n.pick(c,"Güç menüsü","Power menu","Menu d'alimentation","Menu zasilania")).setItems(names,(dialog,which)->new AlertDialog.Builder(c)
+            .setMessage(ArtisanI18n.pick(c,names[which]+" işlemi şimdi uygulanacak.",
+                    "The "+names[which]+" action will run now.",
+                    "L'action "+names[which]+" va s'exécuter maintenant.",
+                    "Akcja „"+names[which]+"” zostanie teraz wykonana."))
+            .setPositiveButton(ArtisanI18n.pick(c,"Uygula","Confirm","Confirmer","Potwierdź"),(d,w)->background(ArtisanI18n.pick(c,"İşlem gönderildi","Action sent","Action envoyée","Wysłano polecenie"),()->broker(commands[which],null)))
+            .setNegativeButton(cancel,null).show()).setNegativeButton(cancel,null).show();
     }
     private void audioOutput()throws Exception{
-        MediaOutput output=new MediaOutput(getContext());
-        LinearLayout panel=new LinearLayout(getContext());panel.setOrientation(LinearLayout.VERTICAL);
+        Context c=getContext();
+        MediaOutput output=new MediaOutput(c);
+        LinearLayout panel=new LinearLayout(c);panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(16),dp(8),dp(16),0);
-        TextView status=new TextView(getContext());status.setText("Bağlı ses çıkışları okunuyor…");panel.addView(status);
-        ListView choices=new ListView(getContext());choices.setChoiceMode(ListView.CHOICE_MODE_SINGLE);choices.setEnabled(false);
+        TextView status=new TextView(c);status.setText(ArtisanI18n.pick(c,"Bağlı ses çıkışları okunuyor…","Reading connected audio outputs…","Lecture des sorties audio connectées…","Odczytywanie podłączonych wyjść audio…"));panel.addView(status);
+        ListView choices=new ListView(c);choices.setChoiceMode(ListView.CHOICE_MODE_SINGLE);choices.setEnabled(false);
         panel.addView(choices,new LinearLayout.LayoutParams(-1,dp(260)));
-        TextView hint=new TextView(getContext());hint.setText("TV/HDMI, USB ve Bluetooth yalnız sistem bağlı görüyorsa listelenir. Otomatik, özel medya tercihini kaldırır.");
+        TextView hint=new TextView(c);hint.setText(ArtisanI18n.pick(c,
+                "TV/HDMI, USB ve Bluetooth yalnız sistem bağlı görüyorsa listelenir. Otomatik, özel medya tercihini kaldırır.",
+                "TV/HDMI, USB, and Bluetooth appear only when connected in the system. Automatic removes the custom media preference.",
+                "TV/HDMI, USB et Bluetooth n'apparaissent que s'ils sont connectés au système. Automatique supprime la préférence média personnalisée.",
+                "Wyjścia TV/HDMI, USB i Bluetooth pojawiają się tylko wtedy, gdy system widzi połączenie. Opcja Automatycznie usuwa niestandardowe kierowanie dźwięku."));
         hint.setPadding(0,dp(8),0,dp(8));panel.addView(hint);
-        AlertDialog dialog=new AlertDialog.Builder(getContext()).setTitle("Medya ses çıkışı").setView(panel)
-                .setNegativeButton("Kapat",null).setNeutralButton("Yenile",null).create();audioDialog=dialog;
+        AlertDialog dialog=new AlertDialog.Builder(c).setTitle(ArtisanI18n.pick(c,"Medya ses çıkışı","Media audio output","Sortie audio média","Wyjście dźwięku multimediów")).setView(panel)
+                .setNegativeButton(ArtisanI18n.pick(c,"Kapat","Close","Fermer","Zamknij"),null)
+                .setNeutralButton(ArtisanI18n.pick(c,"Yenile","Refresh","Actualiser","Odśwież"),null).create();audioDialog=dialog;
         MediaOutput.State[] current={null};
         java.util.function.Consumer<MediaOutput.State> show=state->{
             if(!dialog.isShowing())return;
-            current[0]=state;List<String> labels=new ArrayList<>();labels.add("Otomatik (sistem)");
-            for(AudioDeviceInfo device:state.outputs)labels.add(MediaOutput.label(device));
-            choices.setAdapter(new ArrayAdapter<>(getContext(),android.R.layout.simple_list_item_single_choice,labels));
+            current[0]=state;List<String> labels=new ArrayList<>();labels.add(ArtisanI18n.pick(c,"Otomatik (sistem)","Automatic (system)","Automatique (système)","Automatycznie (systemowe)"));
+            for(AudioDeviceInfo device:state.outputs)labels.add(MediaOutput.label(c,device));
+            choices.setAdapter(new ArrayAdapter<>(c,android.R.layout.simple_list_item_single_choice,labels));
             choices.clearChoices();if(state.selected>=0)choices.setItemChecked(state.selected,true);
-            status.setText("Şu an medya: "+state.actual());choices.setEnabled(true);
+            status.setText(ArtisanI18n.pick(c,"Şu an medya: ","Current media: ","Média actuel : ","Bieżące multimedia: ")+state.actual());choices.setEnabled(true);
         };
         Runnable refresh=()->{if(worker.isShutdown())return;worker.execute(()->{try{MediaOutput.State state=output.snapshot();runOnUiThread(()->show.accept(state));}
-            catch(Exception e){runOnUiThread(()->{if(dialog.isShowing()){status.setText("Ses çıkışları okunamadı");error(e);}});}});};
+            catch(Exception e){runOnUiThread(()->{if(dialog.isShowing()){status.setText(ArtisanI18n.pick(c,"Ses çıkışları okunamadı","Could not read audio outputs","Impossible de lire les sorties audio","Nie udało się odczytać wyjść audio"));error(e);}});}});};
         choices.setOnItemClickListener((parent,view,position,id)->{
             MediaOutput.State state=current[0];if(state==null||position>state.outputs.size())return;
-            AudioDeviceInfo target=position==0?null:state.outputs.get(position-1);choices.setEnabled(false);status.setText("Ses yönlendiriliyor…");
+            AudioDeviceInfo target=position==0?null:state.outputs.get(position-1);choices.setEnabled(false);
+            status.setText(ArtisanI18n.pick(c,"Ses yönlendiriliyor…","Routing audio…","Routage audio en cours…","Kierowanie dźwięku…"));
             worker.execute(()->{try{MediaOutput.State applied=output.select(target);runOnUiThread(()->show.accept(applied));}
                 catch(Exception e){runOnUiThread(()->{if(dialog.isShowing()){error(e);refresh.run();}});}});
         });
@@ -321,7 +434,7 @@ public final class ArtisanSettings extends SettingsPreferenceFragment {
         initial.edit().clear().apply();render(section);
     }catch(Exception e){error(e);}}
     @Override public void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(result!=Activity.RESULT_OK||data==null||data.getData()==null)return;
-        Uri uri=data.getData();background("İşlem tamamlandı",()->{
+        Uri uri=data.getData();background(ArtisanI18n.pick(getContext(),"İşlem tamamlandı","Operation completed","Opération terminée","Operacja zakończona"),()->{
             if(request==EXPORT||request==HOME_EXPORT){byte[] bytes=request==EXPORT?snapshot().toString(2).getBytes(StandardCharsets.UTF_8):broker("launcher-export",null);
                 try(OutputStream output=getContentResolver().openOutputStream(uri,"wt")){if(output==null)throw new IllegalStateException("Dosya açılamadı");output.write(bytes);}}
             else{byte[] bytes;try(InputStream input=getContentResolver().openInputStream(uri)){bytes=read(input,request==IMPORT?1024*1024:LIMIT);}
@@ -342,6 +455,15 @@ public final class ArtisanSettings extends SettingsPreferenceFragment {
         if(input==null)throw new IllegalArgumentException("Dosya açılamadı");ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] buffer=new byte[8192];int n;
         while((n=input.read(buffer))!=-1){if(out.size()+n>max)throw new IllegalArgumentException("Dosya çok büyük");out.write(buffer,0,n);}return out.toByteArray();
     }
-    private void error(Throwable e){runOnUiThread(()->{if(getContext()!=null)new AlertDialog.Builder(getContext()).setTitle("İşlem uygulanamadı").setMessage(e.getMessage()==null?e.toString():e.getMessage()).setPositiveButton("Tamam",null).show();});}
+    private void error(Throwable e){runOnUiThread(()->{
+        Context c=getContext();
+        if(c!=null){
+            String msg=e.getMessage()==null?e.toString():ArtisanI18n.localizeBrokerText(c,e.getMessage());
+            new AlertDialog.Builder(c)
+                .setTitle(ArtisanI18n.pick(c,"İşlem uygulanamadı","Action failed","Échec de l'opération","Operacja nie powiodła się"))
+                .setMessage(msg)
+                .setPositiveButton(ArtisanI18n.pick(c,"Tamam","OK","OK","OK"),null).show();
+        }
+    });}
     @Override public void onDestroy(){if(audioDialog!=null)audioDialog.dismiss();if(performanceDialog!=null)performanceDialog.dismiss();if(telemetryDialog!=null)telemetryDialog.dismiss();worker.shutdown();super.onDestroy();}
 }

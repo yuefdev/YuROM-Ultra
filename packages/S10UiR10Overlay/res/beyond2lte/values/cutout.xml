@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Stock beyond2lte (SM-G975F, FHD+ 420dpi / WQHD+ 560dpi) top-right dual-pill cutout -->
+    <string name="config_mainBuiltInDisplayCutout" translatable="false">M 0,0 H -93.14285714285714 V 40.57142857142857 H 0 V 0 Z @dp @right</string>
+    <dimen name="status_bar_height_portrait">40.571429dp</dimen>
+    <dimen name="status_bar_camera_top_margin">9.142857dp</dimen>
+    <dimen name="status_bar_camera_bottom_margin">0dp</dimen>
+    <dimen name="status_bar_camera_side_padding">9.714286dp</dimen>
+    <dimen name="status_bar_indicator_corner_padding">21.428571dp</dimen>
+    <item name="status_bar_scale_garden_fixed_ratio" format="float" type="dimen">0</item>
+</resources>

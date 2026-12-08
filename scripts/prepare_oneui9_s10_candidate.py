@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -39,6 +40,30 @@ def set_property(path, key, value, expected=None):
     path.write_text("\n".join(lines) + "\n")
 
 
+def configure_s10_bluetooth(system, vendor):
+    """Keep classic Bluetooth on S10's controller instead of donor LE Audio roles."""
+    from s10_models import MODELS
+    hardware = properties(vendor / "build.prop")
+    model = hardware.get("ro.product.vendor.model", [])
+    if hardware.get("ro.board.platform") != ["universal9820"] or len(model) != 1 or model[0] not in MODELS:
+        raise RuntimeError("Expected a supported Exynos S10 Bluetooth controller")
+    path = system / "product/etc/build.prop"
+    values = properties(path)
+    # Exynos 9820 has no LE isochronous transport; keep A2DP, HFP, GATT and OPP.
+    profiles = tuple("bluetooth.profile." + name + ".enabled" for name in (
+        "bap.broadcast.assist", "bap.broadcast.source", "bap.unicast.client", "csip.set_coordinator",
+        "hap.client", "mcp.server", "ccp.server", "vcp.controller"))
+    if any(values.get(key, []) not in ([], ["true"], ["false"]) for key in profiles):
+        raise RuntimeError("Ambiguous or invalid donor LE Audio profile configuration")
+    changes = {key: {"from": values.get(key, []), "to": "false"}
+               for key in profiles if values.get(key) != ["false"]}
+    for key in changes:
+        set_property(path, key, "false")
+    return {"profile_changes": changes, "files": {"product/etc/build.prop": digest(path)},
+            "classic_profiles_unchanged": True, "vendor_blobs_unchanged": True,
+            "device_connection_tested": False}
+
+
 def reconcile_vendor_service_property(system, vendor):
     """Retain HWC1's security label for its own Widevine provisioning service."""
     name = "init.svc.vendor.wvkprov_server_hal"
@@ -59,7 +84,7 @@ def reconcile_vendor_service_property(system, vendor):
 
 
 def reconcile_s10_display_features(system):
-    """Select the maintained S10 brightness/AOD contract, retaining other features."""
+    """Select the maintained S10 brightness/AOD/60 Hz contract."""
     path = system / "etc/floating_feature.xml"
     text = path.read_text()
     root = ET.fromstring(text)
@@ -67,7 +92,10 @@ def reconcile_s10_display_features(system):
     for name, before, after in (
             ("SEC_FLOATING_FEATURE_LCD_CONFIG_CONTROL_AUTO_BRIGHTNESS", "5", "4"),
             ("SEC_FLOATING_FEATURE_LCD_CONFIG_AOD_BRIGHTNESS_ANIMATION", "1", "0"),
-            ("SEC_FLOATING_FEATURE_LCD_CONFIG_AOD_FULLSCREEN", "1", "0")):
+            ("SEC_FLOATING_FEATURE_LCD_CONFIG_AOD_FULLSCREEN", "1", "0"),
+            ("SEC_FLOATING_FEATURE_LCD_CONFIG_HFR_DEFAULT_REFRESH_RATE", "120", "60"),
+            ("SEC_FLOATING_FEATURE_LCD_CONFIG_HFR_MODE", "4", "0"),
+            ("SEC_FLOATING_FEATURE_LCD_CONFIG_HFR_SUPPORTED_REFRESH_RATE", "1,60,120", "60")):
         old, new = f"<{name}>{before}</{name}>", f"<{name}>{after}</{name}>"
         nodes = root.findall(name)
         if len(nodes) != 1 or nodes[0].text != before or text.count(old) != 1:
@@ -78,6 +106,77 @@ def reconcile_s10_display_features(system):
     path.write_text(text)
     return {"features": changes, "automatic_brightness_retained": True,
             "extra_brightness_unchanged": True, "device_wake_tested": False}
+
+
+def reconcile_s10_eye_comfort_features(system, vendor):
+    """Keep the S10 blue-filter tables and omit donor-only enhanced contrast banks."""
+    from s10_models import MODELS
+    from s10_modern_camera import replace_file
+    hardware = properties(vendor / "build.prop")
+    model = hardware.get("ro.product.vendor.model", [])
+    if hardware.get("ro.board.platform") != ["universal9820"] or len(model) != 1 or model[0] not in MODELS:
+        raise RuntimeError("Expected a supported Exynos S10 panel")
+    path = system / "etc/floating_feature.xml"
+    text = path.read_text()
+    root = ET.fromstring(text)
+    changes = {}
+    for name, expected, allowed in (
+            ("SEC_FLOATING_FEATURE_LCD_SUPPORT_BLUE_FILTER_ADAPTIVE_MODE", "2", ("1", "2")),
+            ("SEC_FLOATING_FEATURE_LCD_CONFIG_NIGHT_DIM", "0", (None, "0", "1"))):
+        nodes = root.findall(name)
+        before = nodes[0].text if nodes else None
+        if root.tag != "SecFloatingFeatureSet" or len(nodes) > 1 or before not in allowed:
+            raise RuntimeError("Unexpected panel feature: " + name)
+        if before == expected:
+            continue
+        replacement = f"<{name}>{expected}</{name}>"
+        if nodes:
+            old = f"<{name}>{before}</{name}>"
+            if text.count(old) != 1:
+                raise RuntimeError("Unexpected panel feature encoding: " + name)
+            text = text.replace(old, replacement, 1)
+        else:
+            text = text.replace("</SecFloatingFeatureSet>", "    " + replacement + "\n</SecFloatingFeatureSet>", 1)
+        changes[name] = {"from": before, "to": expected}
+    # The stock panel has levels 0..101; donor night-dim requests add 102 or 204.
+    if changes:
+        replace_file(path, text.encode(), path)
+    return {"features": changes, "files": {"etc/floating_feature.xml": digest(path)},
+            "adaptive_blue_filter_version": 2, "enhanced_comfort_supported": False,
+            "stock_panel_tables_unchanged": True, "user_preferences_unchanged": True}
+
+
+def configure_s10_hdr(system, vendor):
+    """Use the donor's retained DDI implementation with the S10 panel driver."""
+    from s10_models import MODELS
+    hardware = properties(vendor / "build.prop")
+    model = hardware.get("ro.product.vendor.model", [])
+    if hardware.get("ro.board.platform") != ["universal9820"] or len(model) != 1 or model[0] not in MODELS:
+        raise RuntimeError("Expected a supported Exynos S10 HDR display")
+    path = system / "etc/floating_feature.xml"
+    text = path.read_text()
+    root = ET.fromstring(text)
+    key = "SEC_FLOATING_FEATURE_LCD_CONFIG_HW_MDNIE"
+    nodes = root.findall(key)
+    if root.tag != "SecFloatingFeatureSet" or len(nodes) > 1 or (nodes and nodes[0].text not in ("SLSI", "DDI")):
+        raise RuntimeError("Ambiguous or unsupported Samsung mDNIe backend")
+    before = nodes[0].text if nodes else None
+    if before != "DDI":
+        if nodes:
+            old = f"<{key}>{before}</{key}>"
+            if text.count(old) != 1:
+                raise RuntimeError("Unexpected mDNIe feature encoding")
+            text = text.replace(old, f"<{key}>DDI</{key}>", 1)
+        else:
+            closing = "</SecFloatingFeatureSet>"
+            if text.count(closing) != 1:
+                raise RuntimeError("Unexpected floating-feature document")
+            text = text.replace(closing, f"    <{key}>DDI</{key}>\n" + closing, 1)
+        # SLSI selects Composer3/AIQE; Exynos 9820 exposes the legacy mdnie sysfs ABI.
+        path.write_text(text)
+    return {"backend": "DDI", "previous_backend": before,
+            "files": {"etc/floating_feature.xml": digest(path)},
+            "codec_and_hwc_capabilities_unchanged": True, "device_playback_tested": False}
 
 
 def retain_adbd_domain(system):
@@ -96,6 +195,9 @@ def retain_adbd_domain(system):
             "adb_authentication_unchanged": True, "policy_allow_rules_added": False}
 
 
+INIT_ENFORCING_SHA256 = "78d3644ddc9021364864e5dcdb41e400f28071c0da74b8a6da47171ede4bbb1b"
+
+
 def init_enforcing_patch(data):
     """Restore enforcement in the pinned init's real SELinux setup decision."""
     expected = "1f061d2da71aaaabcd8a86614a17e0b262012924aac9fca9e5dbf06018749b9b"
@@ -107,7 +209,159 @@ def init_enforcing_patch(data):
     return patched, {"original_sha256": expected, "sha256": hashlib.sha256(patched).hexdigest(),
                      "file_offset": offset, "instruction_bytes": 4,
                      "change": "security_setenforce argument 0 to 1; already-enforcing path retained",
-                     "policy_allow_rules_added": False}
+                      "policy_allow_rules_added": False}
+
+
+def reconcile_s10_enforcing_contexts(system):
+    """Restore exact legacy names to their existing, scoped policy types."""
+    wifi_ap_properties = (
+        "11acmode 5gbandcountry 5gindoor 6gbandcountry MacAclMode "
+        "autohotspot.btadapterenable autohotspot.btadapterenable.smartd2dclient "
+        "autohotspot.btadapterenable.smartgattclient autohotspot.btadapterenable.smartmhs "
+        "axmode country debug.BridgedApSta debug.channel debug.dualap debug.maxclient "
+        "defaultmaxclient first_api_level force.mdefamily force.safamily guest.toast "
+        "guest_mode_enabled guest_mode_isolation guest_mode_passsword ih.enable kernel.datausage "
+        "l4s.bottleneck.speed l4s.graph_display l4s.public_ip l4s.target maxclient newUX nsd.service "
+        "owe_security pmf provisioning.backup provisioning.disable simcheck.disable twt vendorie "
+        "wifiprofileshare.autohotspot wifisharinglite"
+    ).split()
+    # HWC1 exports this namespace; enumerate the shipped Wi-Fi service's names.
+    wifi_ap_contexts = b"".join(
+        f"vendor.wifiap.{name} u:object_r:exported_wifi_prop:s0 exact string\n".encode()
+        for name in sorted(wifi_ap_properties))
+    inputs = {
+        "etc/selinux/plat_file_contexts": (
+            "9fbaf8a1ce9eda40d11ee47b31e457a5afb58bfda9525ea8d259c494826f7853",
+            b"/dev/ion u:object_r:ion_device:s0\n"),
+        "system_ext/etc/selinux/system_ext_property_contexts": (
+            "e5e1f499051715d3555632dcee93ac6f2baf98ef938fc42ff522a65dff532291",
+            b"vendor.wifi.dualconcurrent.interface u:object_r:exported_wifi_prop:s0 exact string\n" + wifi_ap_contexts),
+        "etc/selinux/plat_property_contexts": (
+            "9d61a7cdad2fc54f9eb6bbbeb600f707c5d41cd3e502a68b14b45eb9b06ef3e6",
+            b"ro.vendor.build.security_patch u:object_r:vendor_security_patch_level_prop:s0 exact string\n"
+            # HWC1 rild inherits these readable labels from its stock vendor prefix.
+            b"vendor.sec.rild.libpath u:object_r:vendor_default_prop:s0 exact string\n"
+            b"vendor.rild.libargs u:object_r:vendor_default_prop:s0 exact string\n"),
+    }
+    prepared = {}
+    for name, (expected, suffix) in inputs.items():
+        data = (system / name).read_bytes()
+        if hashlib.sha256(data).hexdigest() != expected or not data.endswith(b"\n"):
+            raise RuntimeError("Unexpected S10 enforcing context input: " + name)
+        prepared[name] = data + suffix
+    for name, data in prepared.items():
+        (system / name).write_bytes(data)
+    return {"files": {name: digest(system / name) for name in prepared},
+             "ion_device_context": "ion_device", "wifi_interface_context": "exported_wifi_prop",
+              "vendor_patch_context": "vendor_security_patch_level_prop",
+              "ril_library_context": "vendor_default_prop",
+             "exact_names_only": True, "policy_allow_rules_added": False}
+
+
+def reconcile_s10_ims_mapping(system):
+    """Reconnect the stock IMS domain rules to the retained system daemon."""
+    from s10_modern_camera import replace_file
+    directory = system / "system_ext/etc/selinux"
+    policy = directory / "system_ext_sepolicy.cil"
+    mapping = directory / "mapping/31.0.cil"
+    checksum = directory / "system_ext_sepolicy_and_mapping.sha256"
+    if (mapping.exists() or mapping.is_symlink() or not mapping.parent.is_dir()
+            or policy.is_symlink() or checksum.is_symlink()
+            or policy.read_text().count("(type imsd)\n") != 1
+            or not re.fullmatch(rb"[0-9a-f]{64}\s*", checksum.read_bytes())):
+        raise RuntimeError("Unexpected IMS compatibility mapping inputs")
+    data = b"(expandtypeattribute (imsd_31_0) true)\n(typeattributeset imsd_31_0 (imsd))\n"
+    # Invalidate the old vendor precompile so init compiles the restored versioned mapping.
+    checksum_data = hashlib.sha256(policy.read_bytes() + data).hexdigest().encode() + b"\n"
+    replace_file(mapping, data, policy)
+    replace_file(checksum, checksum_data, checksum)
+    return {"files": {str(path.relative_to(system)): digest(path) for path in (mapping, checksum)},
+            "compatibility_attribute": "imsd_31_0", "current_domain": "imsd",
+             "policy_allow_rules_added": False, "stock_vendor_rules_restored": True}
+
+
+def reconcile_s10_secure_storage_mapping(system, vendor):
+    """Reconnect the retained TEE daemon to its stock secure-storage device label."""
+    from s10_modern_camera import replace_file
+    directory = system / "system_ext/etc/selinux"
+    policy = directory / "system_ext_sepolicy.cil"
+    mapping = directory / "mapping/31.0.cil"
+    checksum = directory / "system_ext_sepolicy_and_mapping.sha256"
+    original = b"(expandtypeattribute (imsd_31_0) true)\n(typeattributeset imsd_31_0 (imsd))\n"
+    rule = ("(allow hal_secure_storage_daemon secure_storage_device_31_0 (dir "
+            "(ioctl read write create getattr setattr lock rename open watch watch_reads add_name remove_name reparent search rmdir)))")
+    if (mapping.is_symlink() or policy.is_symlink() or checksum.is_symlink()
+            or mapping.read_bytes() != original
+            or policy.read_text().count("(type secure_storage_device)\n") != 1
+            or (vendor / "etc/selinux/vendor_sepolicy.cil").read_text().count(rule) != 1
+            or (vendor / "etc/selinux/plat_pub_versioned.cil").read_text().count("(typeattribute secure_storage_device_31_0)\n") != 1
+            or checksum.read_bytes() != hashlib.sha256(policy.read_bytes() + original).hexdigest().encode() + b"\n"):
+        raise RuntimeError("Unexpected stock secure-storage mapping inputs")
+    data = original + (b"(expandtypeattribute (secure_storage_device_31_0) true)\n"
+                       b"(typeattributeset secure_storage_device_31_0 (secure_storage_device))\n")
+    replace_file(mapping, data, mapping)
+    replace_file(checksum, hashlib.sha256(policy.read_bytes() + data).hexdigest().encode() + b"\n", checksum)
+    return {"files": {str(path.relative_to(system)): digest(path) for path in (mapping, checksum)},
+            "compatibility_attribute": "secure_storage_device_31_0", "current_type": "secure_storage_device",
+            "policy_allow_rules_added": False, "stock_vendor_rules_restored": True,
+            "tee_storage_data_unchanged": True, "device_secure_storage_tested": False}
+
+
+def reconcile_s10_surfaceflinger_cpuset(system, vendor):
+    """Create the compositor cpuset already requested by its stock task profile."""
+    from s10_models import MODELS
+    from s10_modern_camera import replace_file
+    hardware = properties(vendor / "build.prop")
+    model = hardware.get("ro.product.vendor.model", [])
+    path = system / "etc/init/surfaceflinger.rc"
+    expected = "4dadea7431916bf4805031d3ba5850d7c4e2bf3f775c7a758d0f33d738efa67a"
+    if (hardware.get("ro.board.platform") != ["universal9820"] or len(model) != 1 or model[0] not in MODELS
+            or path.is_symlink() or digest(path) != expected):
+        raise RuntimeError("Unexpected S10 compositor or hardware contract")
+    profiles = json.loads((system / "etc/task_profiles.json").read_text())
+    join = {"Name": "GpisSfCpusetJoin", "Actions": [
+        {"Name": "JoinCgroup", "Params": {"Controller": "cpuset", "Path": "sf"}}]}
+    attribute = {"Name": "GpisSfCpuset", "Controller": "cpuset", "File": "cpus"}
+    if ([item for item in profiles["Profiles"] if item["Name"] == join["Name"]] != [join]
+            or [item for item in profiles["Attributes"] if item["Name"] == attribute["Name"]] != [attribute]):
+        raise RuntimeError("Unexpected compositor cpuset task profile")
+    override = vendor / "etc/task_profiles.json"
+    if override.exists() and any(item["Name"].startswith("GpisSfCpuset")
+            for section in json.loads(override.read_text()).values() for item in section):
+        raise RuntimeError("Unexpected vendor override for the compositor cpuset")
+    data = path.read_bytes() + b"\non init\n    mkdir /dev/cpuset/sf 0755 system system\n"
+    for mask in ("cpus", "mems"):
+        data += f"    copy /dev/cpuset/{mask} /dev/cpuset/sf/{mask}\n".encode()
+    for name in ("cpus", "tasks", "cgroup.procs"):
+        data += f"    chown system system /dev/cpuset/sf/{name}\n    chmod 0664 /dev/cpuset/sf/{name}\n".encode()
+    # GPIS updates the process's current group; the kernel forbids root cpuset mask writes.
+    replace_file(path, data, path)
+    return {"files": {"etc/init/surfaceflinger.rc": digest(path)}, "original_sha256": expected,
+            "cpuset": "/sf", "masks_inherited_from_kernel": True, "root_mask_unchanged": True,
+            "task_profiles_unchanged": True, "policy_allow_rules_added": False, "device_boot_tested": False}
+
+
+def configure_s10_media_storage(system):
+    """Use the retained mainline media domain and the helper's FUSE-only backend."""
+    path = system / "etc/selinux/plat_seapp_contexts"
+    data = path.read_text()
+    values = properties(system / "build.prop")
+    if (digest(path) != "fa8f56552f439accfda3b665119ef9a366919dda43ff2a05e91c945249abf068"
+            or values.get("ro.sys.sdcardfs") != ["0"]
+            or values.get("external_storage.sdcardfs.enabled", []) not in ([], ["false"])):
+        raise RuntimeError("Unexpected mainline media contexts or storage backend configuration")
+    for name in ("com.android.providers.media.module", "com.android.providers.media.module:*"):
+        old = (f"user=_app seinfo=media isPrivApp=true name={name} domain=mediaprovider_app "
+               "type=privapp_data_file levelFrom=all\n")
+        if data.count(old) != 1:
+            raise RuntimeError("Unexpected mainline media application context")
+        data = data.replace(old, old.replace(" seinfo=media", ""), 1)
+    # Match the existing Google-module rule; Samsung's MAC signer table omits the AOSP module.
+    path.write_text(data)
+    set_property(system / "build.prop", "external_storage.sdcardfs.enabled", "false")
+    return {"files": {"etc/selinux/plat_seapp_contexts": digest(path), "build.prop": digest(system / "build.prop")},
+            "media_domain": "mediaprovider_app", "storage_backend": "fuse", "policy_allow_rules_added": False,
+            "package_signature_verification_unchanged": True, "fbe_unchanged": True}
 
 
 def import_legacy_ueventd_rules(system, vendor):
@@ -405,7 +659,7 @@ def main():
                               ("abilist32", "armeabi-v7a,armeabi"), ("abilist64", "arm64-v8a")):
             set_property(file, f"ro.product.{partition}.cpu.{suffix}", value)
     for key, value in (("hwservicemanager.always_sets_disabled", "false"), ("ro.secure", "1"),
-                       ("ro.adb.secure", "1"), ("ro.zygote", "zygote64_32"),
+                       ("ro.adb.secure", "1"), ("ro.debuggable", "0"), ("ro.zygote", "zygote64_32"),
                        ("persist.bluetooth.a2dp_offload.disabled", "true")):
         set_property(system / "build.prop", key, value)
     for name, target in (("product", "/system/product"), ("system_ext", "/system/system_ext")):
@@ -448,8 +702,19 @@ def main():
         subprocess.run(["cp", "-a", str(source), str(destination)], check=True)
         legacy_vintf[destination_name] = checksum
     audio = migrate_audio(checkout, system, vendor)
+    bluetooth = configure_s10_bluetooth(system, vendor)
+    from s10_vibrator import configure as configure_vibrator
+    vibrator = configure_vibrator(checkout, system, vendor)
+    from s10_tethering import configure as configure_tethering
+    tethering = configure_tethering(checkout, system)
+    from s10_ril_profiles import configure as configure_ril_profiles
+    ril_profiles = configure_ril_profiles(system, vendor)
     from utils.s10_hdmi_audio import configure as configure_hdmi_audio
     hdmi_audio = configure_hdmi_audio(system, vendor)
+    from s10_bluetooth_audio import configure as configure_bluetooth_audio
+    bluetooth_audio = configure_bluetooth_audio(checkout, system, vendor)
+    if "policy_files" in hdmi_audio:
+        hdmi_audio["policy_files"].update(bluetooth_audio["files"])
     service_property = reconcile_vendor_service_property(system, vendor)
     graphics_usb = configure_legacy_graphics_and_usb(system, vendor)
     from s10_schedtune import configure_legacy_schedtune
@@ -477,6 +742,17 @@ def main():
     adbd_domain = retain_adbd_domain(system)
     patched_init, init_enforcement = init_enforcing_patch((system / "bin/init").read_bytes())
     (system / "bin/init").write_bytes(patched_init)
+    enforcing_contexts = reconcile_s10_enforcing_contexts(system)
+    ims_mapping = reconcile_s10_ims_mapping(system)
+    secure_storage_mapping = reconcile_s10_secure_storage_mapping(system, vendor)
+    from s10_multiclientd_policy import configure as configure_multiclientd_policy
+    multiclientd_policy = configure_multiclientd_policy(vendor)
+    compositor_cpuset = reconcile_s10_surfaceflinger_cpuset(system, vendor)
+    eye_comfort = reconcile_s10_eye_comfort_features(system, vendor)
+    ims_mapping["files"].update(secure_storage_mapping["files"])
+    mainline_media_storage = configure_s10_media_storage(system)
+    from s10_snap import configure as configure_snap
+    snap_bounded_lookup = configure_snap(system, vendor)
     ueventd_import = import_legacy_ueventd_rules(system, vendor)
     metadata_backend = prepare_cache_metadata(system)
     cache_mount = reconcile_first_stage_cache(vendor)
@@ -518,6 +794,18 @@ def main():
         os.setxattr(destination, "security.selinux", os.getxattr(policy / "vendor_sepolicy.cil", "security.selinux"))
     os.chmod(policy / "precompiled_sepolicy", 0o644)
     os.setxattr(policy / "precompiled_sepolicy", "security.selinux", os.getxattr(policy / "vendor_sepolicy.cil", "security.selinux"))
+    hdr = configure_s10_hdr(system, vendor)
+    eye_comfort["files"].update(hdr["files"])
+    from s10_samsung_apps import configure as configure_samsung_apps
+    samsung_apps = configure_samsung_apps(Path(__file__).resolve().parent.parent, system, vendor)
+    from s10_webview import configure as configure_webview
+    webview = configure_webview(system, checkout / "out/inputs/s10-webview-dualabi-v1/WebViewGoogle.apk")
+    from s10_nfc import configure as configure_nfc
+    nfc = configure_nfc(checkout, system, vendor)
+    from s10_hfr import configure as configure_hfr
+    hfr = configure_hfr(checkout, system, vendor)
+    nfc["files"].update(hfr["files"])
+    settings_branding["settings_sha256"] = hfr["files"]["priv-app/SecSettings/SecSettings.apk"]
     result = {"schema": 1, "kind": "experimental-oneui9-s10-merged-system-with-hwc1-vendor",
               "model": "SM-G973F", "donor_build": donor["build"], "stock_build": stock["build"],
                "copied_stock_inputs": copied, "kernel": kernel,
@@ -531,14 +819,33 @@ def main():
                    "s10_ce_storage_compatibility": ce_storage_compatibility,
                  "s10_display_features": display_features,
                    "s10_settings_branding": settings_branding,
-                   "artisan_control": artisan_control,
+                    "artisan_control": artisan_control,
+                    "s10_media_retriever_compatibility": artisan_control.get("media_retriever_compatibility") if artisan_control else None,
                  "adbd_domain_reconciliation": adbd_domain,
-                 "init_enforcement_restoration": init_enforcement,
+                  "init_enforcement_restoration": init_enforcement,
+                   "s10_enforcing_contexts": enforcing_contexts,
+                     "s10_ims_mapping": ims_mapping,
+                     "s10_secure_storage_mapping": secure_storage_mapping,
+                     "s10_multiclientd_policy": multiclientd_policy,
+                     "s10_surfaceflinger_cpuset": compositor_cpuset,
+                     "s10_eye_comfort_features": eye_comfort,
+                     "s10_mainline_media_storage": mainline_media_storage,
+                     "s10_snap_bounded_lookup": snap_bounded_lookup,
+                    "s10_tethering_provider": tethering,
+                    "s10_ril_profiles": ril_profiles,
                  "legacy_ueventd_import": ueventd_import,
                 "cache_metadata_backend": metadata_backend,
                  "vendor_cache_mount_reconciliation": cache_mount,
                  "userdata_encryption_migration": data_encryption,
-               "audio_interface_migration": audio,
+                "audio_interface_migration": audio,
+                  "s10_bluetooth_compatibility": bluetooth,
+                  "s10_bluetooth_audio": bluetooth_audio,
+                  "s10_vibrator_compatibility": vibrator,
+                 "s10_hdr_compatibility": hdr,
+                   "s10_samsung_apps": samsung_apps,
+                   "s10_webview": webview,
+                   "s10_nfc_compatibility": nfc,
+                   "s10_hfr_compatibility": hfr,
                "s10_hdmi_audio_compatibility": hdmi_audio,
               "binary_policy_version": 31, "binary_policy_sha256": digest(policy / "precompiled_sepolicy"),
               "strict_neverallow_check_exit_code": strict.returncode,

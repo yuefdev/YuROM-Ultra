@@ -78,6 +78,14 @@ def main():
     allowlist = (args.system / "etc/sysconfig/allowed-system-preload-apps.xml").read_bytes()
     assert allowlist.count(branding.ALLOWLIST_ENTRY) == 1
     original = allowlist.replace(branding.ALLOWLIST_ENTRY, b"")
+    if (args.system / "system_ext/overlay/S10CameraIcon.apk").is_file():
+        camera_entry = b'    <allowed-system-preload package="com.artisanrom.s10.camera.icon"/>\n'
+        assert original.count(camera_entry) == 1
+        original = original.replace(camera_entry, b"")
+    if (args.system / "app/ClockPackage/ClockPackage.apk").is_file():
+        clock_entry = b'    <allowed-system-preload package="com.sec.android.app.clockpackage"/>\n'
+        assert original.count(clock_entry) == 1
+        original = original.replace(clock_entry, b"")
     assert hashlib.sha256(original).hexdigest() == branding.ALLOWLIST_SHA256
 
     def resources(apk):
@@ -94,7 +102,7 @@ def main():
     assert layout["tag"] == "FrameLayout"
     print("PASS: YuROM signature and exact HTTPS GitHub intent; all 13 original preferences and controllers survive.")
     print("PASS: relocatable overlay references, code-free APK and isolated resource mapping.")
-    print("PASS: preload allowlist adds only this package and preserves all original bytes and notices.")
+    print("PASS: preload allowlist adds only the staged signature/camera overlays and Samsung Clock; original bytes and notices survive.")
     print("PASS: 36 offline-rendered frames ship without executable code or a network dependency.")
 
 

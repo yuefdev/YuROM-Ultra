@@ -80,8 +80,25 @@ hook("systemui","com/android/systemui/statusbar/notification/row/ExpandableNotif
 hook("systemui","com/android/systemui/statusbar/policy/Clock","getSmallTime()Ljava/lang/CharSequence;",
      after=f"    invoke-static {{v0}}, {H}UiHooks;->clock(Ljava/lang/CharSequence;)Ljava/lang/CharSequence;\n    move-result-object v0",keys=["ac_clock_format"])
 hook("systemui","com/android/systemui/statusbar/phone/PhoneStatusBarView","onFinishInflate()V",
-     after=f"    invoke-static {{p0}}, {H}UiHooks;->statusBar(Landroid/view/View;)V",
-     keys=["ac_clock_size","ac_clock_colour","ac_network_speed","ac_network_left"])
+      after=f"    invoke-static {{p0}}, {H}UiHooks;->statusBar(Landroid/view/View;)V",
+      keys=["ac_clock_size","ac_clock_colour","ac_network_speed","ac_network_left"])
+GARDEN="com/android/systemui/statusbar/phone/IndicatorGardenAlgorithm"
+NO_CUTOUT=GARDEN+"NoCutout"
+for side,right in (("Left",0),("Right",1)):
+    hook("systemui",NO_CUTOUT,"calculate"+side+"Padding()I",
+         after=f"    const/4 v1, 0x{right}\n    invoke-static {{p0, v0, v1}}, {H}S10IndicatorInsets;->padding(Ljava/lang/Object;IZ)I\n    move-result v0")
+    hook("systemui",NO_CUTOUT,"calculate"+side+"ContainerMaxWidth(Lcom/android/systemui/statusbar/phone/IndicatorGarden;)I",
+         before=f"    invoke-virtual {{p0}}, L{NO_CUTOUT};->calculateLeftPadding()I\n    move-result v0\n"
+                f"    invoke-virtual {{p0}}, L{NO_CUTOUT};->calculateRightPadding()I\n    move-result v1\n"
+                f"    invoke-virtual {{p0, p1, v0, v1}}, L{GARDEN};->get{side}ContainerMaxWidth(Lcom/android/systemui/statusbar/phone/IndicatorGarden;II)I\n"
+                "    move-result v0\n    return v0")
+hook("systemui",NO_CUTOUT,"calculateCenterContainerMaxWidth()I",
+     before=f"    invoke-virtual {{p0}}, L{NO_CUTOUT};->calculateLeftPadding()I\n    move-result v0\n"
+            f"    invoke-virtual {{p0}}, L{NO_CUTOUT};->calculateRightPadding()I\n    move-result v1\n    add-int/2addr v0, v1\n"
+            f"    iget-object v1, p0, L{GARDEN};->inputProperties:Lcom/android/systemui/statusbar/phone/IndicatorGardenInputProperties;\n"
+            "    iget v1, v1, Lcom/android/systemui/statusbar/phone/IndicatorGardenInputProperties;->statusBarWidth:I\n"
+            "    sub-int v0, v1, v0\n    div-int/lit8 v0, v0, 0x3\n    const/4 v1, 0x0\n"
+            "    invoke-static {v0, v1}, Ljava/lang/Math;->max(II)I\n    move-result v0\n    return v0")
 hook("systemui","com/android/systemui/statusbar/notification/interruption/FullScreenIntentDecisionProvider",
      "makeFullScreenIntentDecision(Lcom/android/systemui/statusbar/notification/collection/NotificationEntry;Z)Lcom/android/systemui/statusbar/notification/interruption/FullScreenIntentDecisionProvider$Decision;",
      after=f"    invoke-static {{p1, v0}}, {H}UiHooks;->callDecision(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;\n    move-result-object v0\n    check-cast v0, Lcom/android/systemui/statusbar/notification/interruption/FullScreenIntentDecisionProvider$Decision;",keys=["ac_call_style"])

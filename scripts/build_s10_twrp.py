@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Build a full-image, model-checked original-layout S10 TWRP ZIP without flashing."""
+"""Build a full-image, model-checked S10 TWRP test ZIP with stock-sized images."""
 import argparse
 import hashlib
 import json
@@ -10,6 +10,10 @@ import re
 import struct
 import zipfile
 from s10_models import MODELS, layout_for, render_installer
+from s10_boot_performance import boot_sha_for
+from s10_upgrade_sources import resolve_sources, source_contract
+from s10_pde_storage import verify_configuration as verify_pde_storage
+from prepare_oneui9_s10_candidate import INIT_ENFORCING_SHA256
 
 ROOT = Path(__file__).resolve().parents[1]
 CHUNK = 1024 ** 3
@@ -21,35 +25,52 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def pack_image(archive, name, stream):
+def write_image_chunks(archive, name, path, expected_sha256):
+    """Stream each installer chunk without holding a GiB-sized compressor input."""
     chunks = []
-    position = stream.tell()
-    end = stream.seek(0, os.SEEK_END)
-    stream.seek(position)
-    while first := stream.read(min(CHUNK, 1024**2)):
-        index = len(chunks)
-        entry = f'images/{name}/{index:04d}.part'
-        checksum = hashlib.sha256()
-        count = 0
-        info = zipfile.ZipInfo(entry)
-        info.file_size = min(CHUNK, len(first) + end - stream.tell())
-        info.compress_type = archive.compression
-        info._compresslevel = archive.compresslevel
-        # Recovery BusyBox needs classic entry headers even when the directory is ZIP64.
-        with archive.open(info, 'w', force_zip64=False) as output:
-            block = first
-            while block:
-                output.write(block)
-                checksum.update(block)
-                count += len(block)
-                if count == CHUNK:
-                    break
-                block = stream.read(min(CHUNK-count, 1024**2))
-        chunks.append(f'{name}\t{index * CHUNK // 1024**2}\t{count}\t{checksum.hexdigest()}\t{entry}\n')
+    size = path.stat().st_size
+    image_checksum = hashlib.sha256()
+    with path.open('rb') as stream:
+        for index, offset in enumerate(range(0, size, CHUNK)):
+            length = min(CHUNK, size - offset)
+            remaining = length
+            checksum = hashlib.sha256()
+            entry = f'images/{name}/{index:04d}.part'
+            with archive.open(entry, 'w') as output:
+                while remaining:
+                    data = stream.read(min(1024 ** 2, remaining))
+                    if not data:
+                        raise RuntimeError('Image was truncated while packaging: ' + name)
+                    output.write(data)
+                    checksum.update(data)
+                    image_checksum.update(data)
+                    remaining -= len(data)
+            chunks.append(f'{name}\t{offset // (1024 ** 2)}\t{length}\t{checksum.hexdigest()}\t{entry}\n')
+        if stream.read(1) or image_checksum.hexdigest() != expected_sha256:
+            raise RuntimeError('Image changed while packaging: ' + name)
     return chunks
 
 
-def build(candidate, kernel, boot, avb, output, version, records):
+def _has_forbidden_adb_files(candidate: Path) -> list[str]:
+    """Detect any test-PC ADB enrolment keys or init hooks in system/vendor trees."""
+    hits = []
+    for rel in ('tree/adb_keys', 'tree/system/etc/security/adb_keys'):
+        if (candidate / rel).exists() or (candidate / rel).is_symlink():
+            hits.append(rel)
+    vendor_dir = candidate / 'vendor'
+    if vendor_dir.is_dir():
+        for sub in ('etc', 'etc/init'):
+            sd = vendor_dir / sub
+            if sd.is_dir():
+                for child in sorted(sd.iterdir()):
+                    low = child.name.lower()
+                    if 'adbkey' in low or 'pc-adbkey' in low:
+                        hits.append(str(child.relative_to(candidate)))
+    return hits
+
+
+def build(candidate, kernel, boot, avb, output, version, records, unified=False,
+          upgrade_sources=('v35-beta',), include_allowed_boots=False):
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,47}', version):
         raise ValueError('Invalid ROM version')
     if output.exists() or not output.parent.is_dir():
@@ -60,17 +81,25 @@ def build(candidate, kernel, boot, avb, output, version, records):
     model = source.get('model')
     if model not in MODELS:
         raise ValueError('An explicitly registered Exynos S10 model is required')
+    init = candidate / 'tree/system/bin/init'
+    if (init.is_symlink() or not init.is_file() or digest(init) != INIT_ENFORCING_SHA256
+            or source.get('init_enforcement_restoration', {}).get('sha256') != INIT_ENFORCING_SHA256):
+        raise ValueError('The verified Enforcing init repair is required before packaging')
     profile = MODELS[model]
     layout = layout_for(model)
     packed = json.loads((candidate / 'images.json').read_text())
     kernels = json.loads((kernel / 'input.json').read_text())
     bootstrap = json.loads((avb / 'input.json').read_text())
+    forbidden_adb = _has_forbidden_adb_files(candidate)
     if (source.get('donor_build') != 'S942BXXU4ZZH6'
             or source.get('stock_build') != profile['build'] or source.get('repartition') is not False
-            or source.get('local_adb_enrolment') or (candidate / 'tree/adb_keys').exists()
-            or (candidate / 'tree/system/etc/security/adb_keys').exists()):
-        raise ValueError('Expected a sanitised, original-layout candidate with matching model stock firmware')
-    if model != 'SM-G973F' and (kernels.get('model') != model or source.get('kernel', {}).get('model') != model or packed.get('model') != model):
+            or source.get('local_adb_enrolment') or forbidden_adb):
+        raise ValueError(
+            'Expected a sanitised, original-layout candidate with matching model stock firmware'
+            + (f' (forbidden ADB files: {", ".join(forbidden_adb)})' if forbidden_adb else '')
+        )
+    if any(record.get('model') != model and (unified or model != 'SM-G973F' or 'model' in record)
+           for record in (kernels, source.get('kernel', {}), packed)):
         raise ValueError('Kernel, images and candidate must belong to the same model')
     if (source.get('artisan_control', {}).get('surface') != 'native-settings-fragment'
             or not source.get('s10_hdmi_audio_compatibility')
@@ -79,13 +108,18 @@ def build(candidate, kernel, boot, avb, output, version, records):
             or not source.get('s10_boot_performance')):
         raise ValueError('The current native Settings, CE, HDMI and scheduler integrations are required')
     bundle = source['artisan_control']
-    if source.get('ce_vold_sha256') != '1856ffbd5dfd3922c0987fced54031e40ebad03bc84c6b0f540995946dbc7009':
-        raise ValueError('The tokenless-CE donor dependency is required')
+    verify_pde_storage(candidate / 'tree/system', source)
     if (bootstrap.get('model') != model or bootstrap.get('flags') != 3
             or bootstrap.get('algorithm') != 'NONE' or not bootstrap.get('stock_descriptors_retained')):
         raise ValueError('The verified model-specific disabled-AVB metadata is required')
+    if kernels.get('magisk'):
+        rooted_sha = boot_sha_for(model, kernels)
+        if source['s10_boot_performance']['kernel_sha256'] != rooted_sha or source.get('kernel', {}).get('magisk') != kernels['magisk']:
+            raise ValueError('The candidate must carry the same verified Magisk boot and vendor performance profile')
     if digest(boot) != source['s10_boot_performance']['kernel_sha256']:
         raise ValueError('Boot image does not match the maintained performance profile')
+    if packed['images']['system.img'].get('s10_pde_storage') != source.get('s10_pde_storage'):
+        raise ValueError('The packed PDE state must match the verified candidate')
     images = {'system': candidate / 'system.img', 'vendor': candidate / 'vendor.img',
               'boot': boot, 'dtb': kernel / 'dtb.img', 'dtbo': kernel / 'dtbo.img', 'vbmeta': avb / 'vbmeta.img'}
     inventory = {}
@@ -117,11 +151,28 @@ def build(candidate, kernel, boot, avb, output, version, records):
         partitions.append(f"{name}\t{spec['bytes']}\t{spec['partition_sectors']}\n")
     manifest = {'schema': 1, 'rom': 'YuROM Ultra', 'version': version, 'model': model,
                 'recovery_devices': [profile['device'].removesuffix('lte'), profile['device']], 'donor_build': source['donor_build'],
-                'stock_vendor_build': source['stock_build'], 'clean_install_required': True,
+                'stock_vendor_build': source['stock_build'], 'clean_install_required': not unified,
                 'automatic_data_format': False, 'repartition': False, 'images': inventory,
+                'larger_system_vendor_supported': True,
                 'artisan_outputs': bundle['outputs'], 'zip_install_on_device_verified': False,
                 'selinux_enforcing_validated': False, 'physical_model_acceptance': 'pending',
                 'adaptive_performance_control': source.get('adaptive_performance_control', {})}
+    resolved_sources = ()
+    if unified:
+        resolved_sources = resolve_sources(upgrade_sources)
+        upgrade_contract = source_contract(model, sources=resolved_sources, include_allowed_boots=include_allowed_boots)
+        upgrade_meta = {
+            'installation_modes': ['clean', 'verified-upgrade'],
+            'upgrade_sources': list(resolved_sources),
+            'upgrade_source_contract_sha256': hashlib.sha256(upgrade_contract).hexdigest(),
+        }
+        if len(resolved_sources) == 1:
+            upgrade_meta['upgrade_source'] = resolved_sources[0]
+        if include_allowed_boots:
+            upgrade_meta['upgrade_include_allowed_boots'] = True
+        manifest.update(upgrade_meta)
+    if kernels.get('magisk'):
+        manifest['magisk'] = kernels['magisk']
     temporary = output.with_name(output.name + '.partial')
     if temporary.exists():
         raise ValueError('A previous partial ZIP must be investigated first')
@@ -129,15 +180,18 @@ def build(candidate, kernel, boot, avb, output, version, records):
         info = zipfile.ZipInfo('META-INF/com/google/android/update-binary', (2026, 1, 1, 0, 0, 0))
         info.create_system = 3
         info.external_attr = 0o100755 << 16
-        archive.writestr(info, render_installer(model).encode())
+        archive.writestr(info, render_installer(model, unified=unified).encode())
         archive.writestr('META-INF/com/google/android/updater-script', '# Installation is implemented by update-binary.\n')
         for name in ORDER:
-            with images[name].open('rb') as stream:
-                chunks.extend(pack_image(archive, name, stream))
+            chunks.extend(write_image_chunks(archive, name, images[name], inventory[name]['sha256']))
         archive.writestr('artisan/partitions.tsv', ''.join(partitions))
         archive.writestr('artisan/chunks.tsv', ''.join(chunks))
+        if unified:
+            archive.writestr('artisan/upgrade-sources.tsv', upgrade_contract)
         archive.writestr('artisan/manifest.json', json.dumps(manifest, indent=2) + '\n')
-        instructions = (ROOT / 'target/beyond1lte/oneui9/installer/INSTALL.md').read_text()
+        instructions = (ROOT / 'target/beyond1lte/oneui9/installer' / ('INSTALL-unified.md' if unified else 'INSTALL.md')).read_text()
+        if unified and resolved_sources != ('v35-beta',):
+            instructions = instructions.replace('v35-beta', ', '.join(resolved_sources))
         if model != 'SM-G973F':
             instructions = instructions.replace('G973F', model.removeprefix('SM-')).replace('beyond1lte', profile['device']).replace('beyond1', profile['device'].removesuffix('lte')).replace('HWC1', 'HWC2')
         archive.writestr('INSTALL.md', instructions.encode())
@@ -164,5 +218,12 @@ if __name__ == '__main__':
     for argument in ('candidate', 'kernel', 'boot', 'avb', 'output', 'records'):
         parser.add_argument('--' + argument, type=Path, required=True)
     parser.add_argument('--version', required=True)
+    parser.add_argument('--unified', action='store_true', help='Support clean installation and verified no-format-data upgrades')
+    parser.add_argument('--upgrade-sources', default='v35-beta',
+                        help='Comma-separated upgrade source IDs or "all" (default: v35-beta)')
+    parser.add_argument('--include-allowed-boots', action='store_true',
+                        help='Include verified Magisk/KernelSU boot hashes per upgrade source')
     args = parser.parse_args()
-    build(args.candidate, args.kernel, args.boot, args.avb, args.output, args.version, args.records)
+    build(args.candidate, args.kernel, args.boot, args.avb, args.output, args.version, args.records,
+          unified=args.unified, upgrade_sources=args.upgrade_sources,
+          include_allowed_boots=args.include_allowed_boots)

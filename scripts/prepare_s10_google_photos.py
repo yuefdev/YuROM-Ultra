@@ -41,6 +41,11 @@ def integrate_google_photos(system, photos_input, bridge_input):
             or digest(resources / "AndroidManifest.xml") != bridge["manifest_sha256"]):
         raise RuntimeError("Gallery adapter input is stale or unverified")
     permissions = "etc/default-permissions/default-permissions-artisan-gallery.xml"
+    gallery = system / "priv-app/SamsungGallery/SamsungGallery.apk"
+    if gallery.exists():
+        from s10_samsung_apps import GALLERY_SHA256
+        if digest(gallery) != GALLERY_SHA256:
+            raise RuntimeError("Unexpected existing Samsung Gallery")
     if any((system / name).exists() for name in ("app/GooglePhotos", "app/CameraGalleryBridge", permissions)):
         raise RuntimeError("Existing gallery integration must not be overwritten")
     files = {}
@@ -77,12 +82,13 @@ def integrate_google_photos(system, photos_input, bridge_input):
                     if data[:6] != b"\x7fELF\x02\x01" or data[18:20] != b"\xb7\x00":
                         raise RuntimeError("Expected an ARM64 Photos native library")
                     write("app/GooglePhotos/lib/arm64/" + Path(entry).name, data)
-    write("app/CameraGalleryBridge/CameraGalleryBridge.apk", (bridge_input / "gallery-bridge.apk").read_bytes())
-    write(permissions, (resources / "default-permissions.xml").read_bytes())
+    if not gallery.exists():
+        write("app/CameraGalleryBridge/CameraGalleryBridge.apk", (bridge_input / "gallery-bridge.apk").read_bytes())
+        write(permissions, (resources / "default-permissions.xml").read_bytes())
     return {"package": photos["package"], "version_name": photos["version_name"], "version_code": 52514897,
             "signer_sha256": PHOTOS_SIGNER, "google_apks_unmodified": True, "samsung_apk_unmodified": True,
             "installation_lifecycle": "normal split system application; existing data-app updates and user data retained",
-            "gallery_adapter": bridge, "photos_app_data_not_modified_by_integration": True,
+            "gallery_adapter": None if gallery.exists() else bridge, "photos_app_data_not_modified_by_integration": True,
             "backup_setting_overrides": False,
             "files": files, "device_acceptance": "pending"}
 

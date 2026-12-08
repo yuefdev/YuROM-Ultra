@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Stock beyond0lte (SM-G970F, 480dpi) top-right single cutout and portrait indicator metrics -->
+    <string name="config_mainBuiltInDisplayCutout" translatable="false">M 0,0 H -49.66666666666667 V 38.66666666666667 H 0 V 0 Z @dp @right</string>
+    <dimen name="status_bar_height_portrait">38.666667dp</dimen>
+    <dimen name="status_bar_camera_top_margin">8.333333dp</dimen>
+    <dimen name="status_bar_camera_bottom_margin">0dp</dimen>
+    <dimen name="status_bar_camera_side_padding">10dp</dimen>
+    <dimen name="status_bar_indicator_corner_padding">19.333333dp</dimen>
+    <item name="status_bar_scale_garden_fixed_ratio" format="float" type="dimen">0</item>
+</resources>

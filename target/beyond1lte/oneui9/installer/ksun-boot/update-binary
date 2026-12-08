@@ -1,0 +1,318 @@
+#!/sbin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Self-healing KernelSU-Next Apply / Clean Root-Free Boot Revert TWRP & OTA installer
+# for Exynos Galaxy S10e (SM-G970F), S10 (SM-G973F), and S10+ (SM-G975F).
+#
+# Prevents the official TWRP 3.7.0_9-1 /sbin/nuker.sh FBE bootloop by:
+#   1. Killing any running /sbin/nuker.sh immediately.
+#   2. Verifying /vendor read-only first (zero writes if clean).
+#   3. Atomically repairing any nuker.sh damage to /vendor/etc/fstab.exynos9820,
+#      VINTF manifests, init RC/vaultkeeperd, recovery-from-boot.p, and SELinux labels.
+#   4. Flashing the model-verified boot image with full SHA-256 readback.
+# Userdata (/data) is NEVER touched or formatted.
+set -u
+OUTFD="${2:-}"
+ZIP="${3:-}"
+MOUNTS=/proc/mounts
+SYS_BLOCK=/sys/class/block
+WORK=
+VENDOR_REPAIRED=0
+
+case "$OUTFD" in ''|*[!0-9]*) echo 'Invalid recovery output descriptor' >&2; exit 1 ;; esac
+ui() { printf 'ui_print %s\nui_print\n' "$*" >"/proc/self/fd/$OUTFD"; }
+abort() { ui "ERROR: $*"; exit 1; }
+cleanup() {
+    if [ -n "$WORK" ] && [ -d "$WORK/vendor" ]; then
+        if awk -v mp="$WORK/vendor" '$2 == mp { found=1 } END { exit !found }' "$MOUNTS" 2>/dev/null; then
+            umount "$WORK/vendor" 2>/dev/null || true
+        fi
+    fi
+    [ -z "$WORK" ] || rm -rf "$WORK"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+# Kill official TWRP 3.7.0_9-1 /sbin/nuker.sh immediately so it cannot corrupt /vendor mid-flash.
+kill_nuker() {
+    setprop ctl.stop nuker 2>/dev/null || true
+    if command -v pkill >/dev/null 2>&1; then
+        pkill -9 -f nuker.sh 2>/dev/null || true
+    fi
+    for _p in /proc/[0-9]*; do
+        [ -r "$_p/cmdline" ] || continue
+        case "$(tr '\0' ' ' < "$_p/cmdline" 2>/dev/null)" in
+            *nuker.sh*) kill -9 "${_p#/proc/}" 2>/dev/null || true ;;
+        esac
+    done
+}
+kill_nuker
+
+[ -f "$ZIP" ] || abort 'Recovery did not supply a readable ZIP.'
+for tool in getprop unzip sha256sum dd head readlink awk mktemp sync tr grep cat ls mount umount chcon chmod chown mv mkdir rm xxd; do
+    command -v "$tool" >/dev/null 2>&1 || abort "Recovery is missing $tool."
+done
+[ -n "$(getprop ro.twrp.version)" ] || abort 'Install this package from TWRP.'
+
+WORK="$(mktemp -d /tmp/yurom-ksun-boot.XXXXXX)" || abort 'Cannot create temporary installer directory.'
+unzip -p "$ZIP" artisan/mode > "$WORK/mode" || abort 'Cannot read package mode.'
+MODE="$(tr -d '\r\n' < "$WORK/mode")"
+case "$MODE" in apply|revert) ;; *) abort 'Invalid package mode.' ;; esac
+
+unzip -p "$ZIP" artisan/ksun-boot.tsv > "$WORK/ksun-boot.tsv" || abort 'Cannot read boot package manifest.'
+line="$(awk 'NF==9 { print; exit }' "$WORK/ksun-boot.tsv")"
+[ -n "$line" ] || abort 'Invalid boot package manifest.'
+
+field() { printf '%s\n' "$line" | awk -v n="$1" '{ print $n }'; }
+MODEL="$(field 1)"
+DEV_SHORT="$(field 2)"
+DEV_FULL="$(field 3)"
+BL_PREFIX="$(field 4)"
+BOOT_SECTORS="$(field 5)"
+BOOT_BYTES="$(field 6)"
+BOOT_SHA256="$(field 7)"
+VENDOR_SECTORS="$(field 8)"
+BOOT_LABEL="$(field 9)"
+
+case "$BOOT_SECTORS:$BOOT_BYTES:$VENDOR_SECTORS" in
+    *[!0-9:]*) abort 'Invalid numeric fields in boot manifest.' ;;
+esac
+case "$BOOT_SHA256" in *[!0-9a-f]*) abort 'Invalid boot SHA-256 in manifest.' ;; esac
+[ "${#BOOT_SHA256}" = 64 ] || abort 'Invalid boot SHA-256 length in manifest.'
+
+if [ "$MODE" = apply ]; then
+    ui "YuROM Ultra V35 R37 r8 - KernelSU-Next 3.4.2 Boot ($MODEL)"
+    ui 'Self-healing TWRP/OTA installer: guards /vendor FBE against nuker.sh.'
+else
+    ui "YuROM Ultra V35 R37 r8 - Clean Root-Free Standard Boot Revert ($MODEL)"
+    ui 'Self-healing TWRP/OTA installer: guards /vendor FBE against nuker.sh.'
+fi
+
+# Strict device, bootloader, and unlock verification before any read/write.
+device="$(getprop ro.product.device)"
+if [ "$device" != "$DEV_SHORT" ] && [ "$device" != "$DEV_FULL" ]; then
+    abort "Wrong device: recovery reports '$device', but this ZIP is ONLY for $MODEL ($DEV_SHORT/$DEV_FULL)."
+fi
+
+loader="$(getprop ro.bootloader)"
+[ -n "$loader" ] || loader="$(getprop ro.boot.bootloader)"
+case "$loader" in
+    "$BL_PREFIX"*) ;;
+    *) abort "Wrong bootloader '$loader'. Expected prefix '$BL_PREFIX' for $MODEL." ;;
+esac
+
+case "$(getprop ro.boot.flash.locked):$(getprop ro.boot.vbmeta.device_state)" in
+    1:*|*:locked) abort 'An unlocked bootloader is required.' ;;
+esac
+
+BLOCKS=
+for dir in /dev/block/by-name /dev/block/platform/*/by-name; do
+    if [ -b "$dir/boot" ] && [ -b "$dir/vendor" ]; then BLOCKS="$dir"; break; fi
+done
+[ -n "$BLOCKS" ] || abort 'Cannot find boot and vendor block devices.'
+
+BOOT_DEV="$BLOCKS/boot"
+VENDOR_DEV="$BLOCKS/vendor"
+boot_real="$(readlink -f "$BOOT_DEV")" || abort 'Cannot resolve boot block device.'
+vendor_real="$(readlink -f "$VENDOR_DEV")" || abort 'Cannot resolve vendor block device.'
+[ "$boot_real" != "$vendor_real" ] || abort 'Boot and vendor resolved to the same block device.'
+
+boot_sec="$(cat "$SYS_BLOCK/${boot_real##*/}/size" 2>/dev/null)"
+[ "$boot_sec" = "$BOOT_SECTORS" ] || abort "Unexpected boot partition size: $boot_sec sectors (expected $BOOT_SECTORS)."
+vendor_sec="$(cat "$SYS_BLOCK/${vendor_real##*/}/size" 2>/dev/null)"
+awk -v actual="$vendor_sec" -v minimum="$VENDOR_SECTORS" 'BEGIN {
+    if (actual !~ /^[0-9]+$/ || length(actual)>12) exit 1
+    exit !(actual>=minimum)
+}' || abort "Unexpected vendor partition size: $vendor_sec sectors."
+
+hash_of() { sha256sum "$1" | awk '{ print $1 }'; }
+get_label() {
+    _gl_out=
+    if command -v toybox >/dev/null 2>&1; then
+        _gl_out="$(toybox getfattr -h -d -n security.selinux "$1" 2>/dev/null || true)"
+        case "$_gl_out" in *u:object_r:*) printf '%s\n' "$_gl_out"; return 0 ;; esac
+        _gl_out="$(toybox ls -dZ "$1" 2>/dev/null || true)"
+        case "$_gl_out" in *u:object_r:*) printf '%s\n' "$_gl_out"; return 0 ;; esac
+    fi
+    ls -dZ "$1" 2>/dev/null || true
+}
+label_ok() { case "$(get_label "$1")" in *"$2"*) return 0 ;; esac; return 1; }
+set_label() {
+    _sl_lbl="$1"
+    _sl_short="$2"
+    _sl_path="$3"
+    # Avoid BusyBox v1.22.1 chcon returning rc=1 when file already has the exact context.
+    if label_ok "$_sl_path" "$_sl_lbl"; then
+        return 0
+    fi
+    if command -v toybox >/dev/null 2>&1; then
+        if toybox chcon -h "$_sl_lbl" "$_sl_path" 2>/dev/null && label_ok "$_sl_path" "$_sl_short"; then
+            return 0
+        fi
+        if toybox setfattr -h -n security.selinux -v "$_sl_lbl" "$_sl_path" 2>/dev/null && label_ok "$_sl_path" "$_sl_short"; then
+            return 0
+        fi
+    fi
+    chcon "$_sl_lbl" "$_sl_path" 2>/dev/null || true
+    label_ok "$_sl_path" "$_sl_short"
+}
+
+# Verify embedded boot.img payload BEFORE touching anything.
+ui "Verifying embedded $BOOT_LABEL boot image..."
+boot_magic="$(unzip -p "$ZIP" artisan/boot.img | head -c 8)"
+[ "$boot_magic" = 'ANDROID!' ] || abort 'Embedded boot.img does not start with ANDROID! header.'
+boot_actual_sha="$(unzip -p "$ZIP" artisan/boot.img | sha256sum | awk '{ print $1 }')"
+[ "$boot_actual_sha" = "$BOOT_SHA256" ] || abort 'Corrupt boot.img inside ZIP. Nothing was changed.'
+boot_actual_bytes="$(unzip -p "$ZIP" artisan/boot.img | wc -c | tr -d '[:space:]')"
+[ "$boot_actual_bytes" = "$BOOT_BYTES" ] || abort "Embedded boot.img size mismatch ($boot_actual_bytes != $BOOT_BYTES)."
+
+# Extract and verify all golden vendor self-heal payloads inside ZIP.
+unzip -p "$ZIP" artisan/vendor-heal.tsv > "$WORK/vendor-heal.tsv" || abort 'Cannot read vendor self-heal manifest.'
+mkdir -p "$WORK/heal" "$WORK/vendor" || abort 'Cannot create workspace directories.'
+awk '
+    {
+        if (NF!=7 || $1 ~ /^\// || $1 ~ /\.\./ || $2 !~ /^0[0-7]{3}$/ || $3 !~ /^[0-9]+:[0-9]+$/ ||
+            $4 !~ /^u:object_r:[A-Za-z0-9_]+:s0$/ || $5 !~ /^[A-Za-z0-9_]+$/ ||
+            length($6)!=64 || $6 !~ /^[0-9a-f]+$/ || $7 !~ /^artisan\/vendor-heal\/[A-Za-z0-9._-]+$/) exit 1
+        count++
+    }
+    END { if (count < 1) exit 1 }
+' "$WORK/vendor-heal.tsv" || abort 'Invalid vendor self-heal manifest.'
+
+while read -r rel mode owner label short sha entry; do
+    base="${entry##*/}"
+    unzip -p "$ZIP" "$entry" > "$WORK/heal/$base" || abort "Cannot extract $entry."
+    [ "$(hash_of "$WORK/heal/$base")" = "$sha" ] || abort "Corrupt golden repair payload: $entry."
+done < "$WORK/vendor-heal.tsv"
+
+# Unmount any TWRP-mounted vendor partition before inspecting it.
+vendor_mounted_at() {
+    while read -r source point rest; do
+        resolved="$(readlink -f "$source" 2>/dev/null)" || resolved=
+        if [ "$resolved" = "$vendor_real" ]; then printf '%s\n' "$point"; return 0; fi
+    done < "$MOUNTS"
+    return 1
+}
+kill_nuker
+mp="$(vendor_mounted_at)" && { umount "$mp" 2>/dev/null || true; }
+mp="$(vendor_mounted_at)" && abort "Unmount $mp in TWRP before installing."
+
+magic="$(dd if="$VENDOR_DEV" bs=1 skip=1080 count=2 2>/dev/null | xxd -p | tr -d '\n')"
+[ "$magic" = 53ef ] || abort 'Vendor partition is not an ext4 filesystem. Nothing was changed.'
+
+# Step 1: Mount /vendor READ-ONLY first so clean systems get ZERO writes to /vendor.
+mount -t ext4 -o ro,noload "$VENDOR_DEV" "$WORK/vendor" ||
+    mount -o ro,noload "$VENDOR_DEV" "$WORK/vendor" ||
+    abort 'Cannot mount /vendor read-only for verification. Nothing was changed.'
+
+if [ ! -f "$WORK/vendor/build.prop" ] || [ -L "$WORK/vendor/build.prop" ]; then
+    abort '/vendor/build.prop is missing. Nothing was changed.'
+fi
+v_model_ok="$(awk -v m="$MODEL" 'BEGIN { ok=0; bad=0 } index($0, "ro.product.vendor.model=") == 1 { if ($0 == ("ro.product.vendor.model=" m)) ok=1; else bad=1 } END { print (ok && !bad) ? 1 : 0 }' "$WORK/vendor/build.prop")"
+[ "$v_model_ok" = 1 ] || abort "Installed /vendor does not match $MODEL. Nothing was changed."
+
+NEEDS_HEAL=0
+: > "$WORK/damaged.txt"
+while read -r rel mode owner label short sha entry; do
+    dst="$WORK/vendor/$rel"
+    if [ ! -f "$dst" ] || [ -L "$dst" ] || [ "$(hash_of "$dst")" != "$sha" ] || ! label_ok "$dst" "$short"; then
+        printf '%s\n' "$rel" >> "$WORK/damaged.txt"
+        NEEDS_HEAL=1
+    fi
+done < "$WORK/vendor-heal.tsv"
+
+if ! grep -q 'fileencryption=aes-256-xts:aes-256-cts:v2' "$WORK/vendor/etc/fstab.exynos9820" 2>/dev/null; then
+    NEEDS_HEAL=1
+fi
+if [ -f "$WORK/vendor/recovery-from-boot.p~" ] && [ ! -e "$WORK/vendor/recovery-from-boot.p" ]; then
+    printf '%s\n' 'recovery-from-boot.p~' >> "$WORK/damaged.txt"
+    NEEDS_HEAL=1
+fi
+
+umount "$WORK/vendor" || abort 'Cannot unmount read-only /vendor.'
+
+if [ "$NEEDS_HEAL" = 0 ]; then
+    ui 'Vendor FBE fstab, VINTF & SELinux verified clean (/vendor untouched).'
+else
+    ui 'Detected TWRP nuker.sh damage on /vendor! Repairing FBE fstab & SELinux...'
+    kill_nuker
+    setenforce 0 2>/dev/null || true
+    if command -v blockdev >/dev/null 2>&1; then
+        blockdev --setrw "$VENDOR_DEV" 2>/dev/null || true
+    fi
+    mount -t ext4 -o rw,noatime "$VENDOR_DEV" "$WORK/vendor" ||
+        abort 'Cannot mount /vendor read-write to repair nuker.sh damage. Boot was NOT modified.'
+    awk -v mp="$WORK/vendor" '$2 == mp && $4 ~ /(^|,)rw(,|$)/ { ok=1 } END { exit !ok }' "$MOUNTS" ||
+        abort '/vendor mounted read-only; cannot repair nuker.sh damage. Boot was NOT modified.'
+
+    install_golden() {
+        _src="$1"
+        _dst="$2"
+        _mode="$3"
+        _owner="$4"
+        _label="$5"
+        _short="$6"
+        _sha="$7"
+        _tmp="$_dst.yurom.tmp"
+        mkdir -p "${_dst%/*}" || { ui "  step=mkdir failed for $_dst"; return 1; }
+        rm -f "$_tmp"
+        cat "$_src" > "$_tmp" || { ui "  step=write failed for $_dst"; rm -f "$_tmp"; return 1; }
+        chmod "$_mode" "$_tmp" || { ui "  step=chmod($_mode) failed for $_dst"; rm -f "$_tmp"; return 1; }
+        chown "$_owner" "$_tmp" || { ui "  step=chown($_owner) failed for $_dst"; rm -f "$_tmp"; return 1; }
+        set_label "$_label" "$_short" "$_tmp" || { ui "  step=set_label($_label) failed (got: $(get_label "$_tmp"))"; rm -f "$_tmp"; return 1; }
+        [ "$(hash_of "$_tmp")" = "$_sha" ] || { ui "  step=sha_tmp mismatch for $_dst"; rm -f "$_tmp"; return 1; }
+        label_ok "$_tmp" "$_short" || { ui "  step=label_tmp mismatch (got: $(get_label "$_tmp"))"; rm -f "$_tmp"; return 1; }
+        mv -f "$_tmp" "$_dst" || { ui "  step=mv failed for $_dst"; rm -f "$_tmp"; return 1; }
+        sync
+        [ "$(hash_of "$_dst")" = "$_sha" ] || { ui "  step=sha_dst mismatch for $_dst"; return 1; }
+        label_ok "$_dst" "$_short" || { ui "  step=label_dst mismatch (got: $(get_label "$_dst"))"; return 1; }
+        return 0
+    }
+
+    while read -r rel mode owner label short sha entry; do
+        dst="$WORK/vendor/$rel"
+        base="${entry##*/}"
+        if [ ! -f "$dst" ] || [ -L "$dst" ] || [ "$(hash_of "$dst")" != "$sha" ] || ! label_ok "$dst" "$short"; then
+            ui "  Repairing /vendor/$rel"
+            install_golden "$WORK/heal/$base" "$dst" "$mode" "$owner" "$label" "$short" "$sha" ||
+                abort "Failed repairing /vendor/$rel. Boot was NOT modified."
+        fi
+    done < "$WORK/vendor-heal.tsv"
+
+    if [ -f "$WORK/vendor/recovery-from-boot.p~" ] && [ ! -e "$WORK/vendor/recovery-from-boot.p" ]; then
+        ui '  Restoring /vendor/recovery-from-boot.p'
+        mv -f "$WORK/vendor/recovery-from-boot.p~" "$WORK/vendor/recovery-from-boot.p" ||
+            abort 'Failed restoring /vendor/recovery-from-boot.p.'
+        chmod 0644 "$WORK/vendor/recovery-from-boot.p" || true
+        chown 0:0 "$WORK/vendor/recovery-from-boot.p" || true
+        set_label u:object_r:vendor_file:s0 vendor_file "$WORK/vendor/recovery-from-boot.p" || true
+    fi
+
+    grep -q 'fileencryption=aes-256-xts:aes-256-cts:v2' "$WORK/vendor/etc/fstab.exynos9820" ||
+        abort 'Repaired fstab.exynos9820 is missing FBE v2 flag. Boot was NOT modified.'
+
+    sync || abort 'Sync failed after /vendor repair.'
+    umount "$WORK/vendor" || abort 'Failed to unmount /vendor after repair.'
+    VENDOR_REPAIRED=1
+    ui 'Vendor FBE fstab, VINTF, init & SELinux labels repaired and verified.'
+fi
+
+# Step 2: Flash verified boot.img and perform complete SHA-256 readback verification.
+kill_nuker
+ui "Flashing $BOOT_LABEL to boot partition..."
+unzip -p "$ZIP" artisan/boot.img | dd of="$BOOT_DEV" bs=1048576 conv=notrunc,fsync 2>/dev/null ||
+    abort 'Write to boot partition failed. Flash the Revert ZIP or restore a boot backup before rebooting.'
+sync || abort 'Final sync failed after flashing boot.'
+
+ui 'Verifying boot partition SHA-256 readback...'
+read_count="$(awk -v bytes="$BOOT_BYTES" 'BEGIN { print int((bytes+1048575)/1048576) }')"
+readback_sha="$(dd if="$BOOT_DEV" bs=1048576 count="$read_count" 2>/dev/null | head -c "$BOOT_BYTES" | sha256sum | awk '{ print $1 }')" ||
+    abort 'Cannot read back boot partition.'
+[ "$readback_sha" = "$BOOT_SHA256" ] ||
+    abort 'Boot partition readback SHA-256 mismatch! Restore boot before rebooting.'
+
+ui 'Boot image flash and full SHA-256 readback PASSED.'
+if [ "$VENDOR_REPAIRED" = 1 ]; then
+    ui 'Recovered from TWRP nuker.sh damage on /vendor (FBE v2 preserved).'
+fi
+ui 'Userdata (/data), system, EFS, modem, bootloader and recovery were NOT modified.'
+ui 'Reboot System now. No Format Data is needed.'

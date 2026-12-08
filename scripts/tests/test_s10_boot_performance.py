@@ -12,7 +12,7 @@ SHA = "99bf2e7d589f9907e47861e1c8755264e32c39c108467b497f638aa93b4b7f10"
 
 
 class Fixture:
-    def __init__(self, root):
+    def __init__(self, root, source=SOURCE):
         self.root = root
         self.sys = root / "sys"
         self.state = root / "state"
@@ -46,7 +46,8 @@ exec /bin/cat "$@"''')
         self.put("devices/platform/exynos-hiu/hiu/power_budget", "87")
         for zone in (0, 1, 3):
             self.put(f"class/thermal/thermal_zone{zone}/trip_point_2_temp", "83000")
-        text = SOURCE.read_text().replace("SYS=/sys", f"SYS='{self.sys}'")
+        text = source.read_text().replace("SYS=/sys", f"SYS='{self.sys}'")
+        text = text.replace("PROC_VERSION=/proc/version", f"PROC_VERSION='{root / 'proc_version'}'")
         text = text.replace("STATE=/data/vendor/s10-performance", f"STATE='{self.state}'")
         text = text.replace("CONTROL=/data/system/artisan-control", f"CONTROL='{root / 'control'}'")
         text = text.replace("BOOT=/dev/block/platform/13d60000.ufs/by-name/boot", f"BOOT='{root / 'boot'}'")
@@ -132,6 +133,39 @@ def main():
         control_pending.run("boot")
         control_pending.normal()
         assert control_pending.property() == "applied"
+
+        # Allowed boot hash (e.g. KernelSU Next 3.4.2) passes without fallback.
+        allowed_dir = root / "allowed"
+        allowed_dir.mkdir()
+        allowed_script = allowed_dir / "src.sh"
+        ksun_sha = "08fa08fb43f0ea7a6e8f2f496edb5486ac12473cbe12ecb6860bf2edf8d843f3"
+        allowed_script.write_text(SOURCE.read_text().replace('ALLOWED_BOOT_SHAS=""', f'ALLOWED_BOOT_SHAS="{ksun_sha}"'))
+        allowed_fx = Fixture(allowed_dir, source=allowed_script)
+        allowed_fx.env["FAKE_KERNEL"] = ksun_sha
+        allowed_fx.run("boot")
+        assert allowed_fx.property() == "applied"
+
+        # Unlisted hash still passes when proc_version + OC tables + margins verify YuROM OC kernel.
+        fallback_dir = root / "fallback"
+        fallback_dir.mkdir()
+        fallback_fx = Fixture(fallback_dir)
+        fallback_fx.env["FAKE_KERNEL"] = "f" * 64
+        (fallback_dir / "proc_version").write_text("Linux version 4.14.356-openela-rc1-ArtisanKRNL-v3.1.5+ #4 SMP PREEMPT\n")
+        fallback_fx.put("devices/system/cpu/cpufreq/policy6/scaling_available_frequencies", "520000 2730000 3016000")
+        fallback_fx.put("kernel/gpu/gpu_freq_table", "806000 650000 156000")
+        fallback_fx.run("boot")
+        assert fallback_fx.property() == "applied"
+
+        # Non-Artisan kernel or wrong margins stay rejected even with another hash.
+        rejected_dir = root / "rejected"
+        rejected_dir.mkdir()
+        rejected_fx = Fixture(rejected_dir)
+        rejected_fx.env["FAKE_KERNEL"] = "f" * 64
+        (rejected_dir / "proc_version").write_text("Linux version 4.14.113-stock\n")
+        rejected_fx.put("devices/system/cpu/cpufreq/policy6/scaling_available_frequencies", "520000 2730000")
+        rejected_fx.put("kernel/gpu/gpu_freq_table", "650000 156000")
+        rejected_fx.run("boot")
+        assert rejected_fx.property() == "skipped-kernel"
     print("PASS: boot profile, disabled/re-enable, wrong kernel, interrupted boot, readback/restart rollback, saved auto/stock/OC and controller-crash cold starts")
 
 

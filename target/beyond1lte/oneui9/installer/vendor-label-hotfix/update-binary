@@ -1,0 +1,113 @@
+#!/sbin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Restores the missing SELinux label on the root of the vendor filesystem of the R32 images.
+# Only that label changes: one 4 KiB inode-table block, or one extended attribute set through
+# a read-write mount when that block no longer matches the released image. Userdata and every
+# other partition are never written.
+set -u
+OUTFD="${2:-}"
+ZIP="${3:-}"
+MOUNTS=/proc/mounts
+SYS_BLOCK=/sys/class/block
+LABEL=u:object_r:vendor_file:s0
+WORK=
+
+case "$OUTFD" in ''|*[!0-9]*) echo 'Invalid recovery output descriptor' >&2; exit 1 ;; esac
+ui() { printf 'ui_print %s\nui_print\n' "$*" >"/proc/self/fd/$OUTFD"; }
+abort() { ui "ERROR: $*"; exit 1; }
+cleanup() {
+    [ -n "$WORK" ] || return 0
+    if grep -q " $WORK/vendor " "$MOUNTS" 2>/dev/null; then umount "$WORK/vendor" 2>/dev/null; fi
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+ui 'YuROM Ultra R32 - vendor root label hotfix'
+ui 'Changes only the SELinux label of the vendor partition root. Userdata is never touched.'
+[ -f "$ZIP" ] || abort 'Recovery did not supply a readable ZIP.'
+for tool in getprop unzip sha256sum dd head readlink awk mktemp sync xxd tr grep wc cat; do
+    command -v "$tool" >/dev/null 2>&1 || abort "Recovery is missing $tool."
+done
+[ -n "$(getprop ro.twrp.version)" ] || abort 'Install this package from TWRP.'
+WORK="$(mktemp -d /tmp/yurom-label-hotfix.XXXXXX)" || abort 'Cannot create temporary installer directory.'
+unzip -p "$ZIP" artisan/hotfix.tsv > "$WORK/hotfix.tsv" || abort 'Cannot read the hotfix manifest.'
+device="$(getprop ro.product.device)"
+line="$(awk -v device="$device" 'NF==9 && ($2==device || $3==device) { print; exit }' "$WORK/hotfix.tsv")"
+[ -n "$line" ] || abort "Unsupported device: $device. Only Exynos SM-G970F, SM-G973F and SM-G975F are supported."
+field() { printf '%s\n' "$line" | awk -v n="$1" '{ print $n }'; }
+MODEL="$(field 1)"; BLOCK="$(field 4)"; SECTORS="$(field 5)"; UUID="$(field 6)"
+ORIGINAL="$(field 7)"; PATCHED="$(field 8)"; PATCH="$(field 9)"
+case "$BLOCK:$SECTORS" in *[!0-9:]*|:*|*:) abort 'Invalid hotfix manifest.' ;; esac
+for hash in "$ORIGINAL" "$PATCHED"; do
+    case "$hash" in *[!0-9a-f]*) abort 'Invalid hotfix manifest.' ;; esac
+    [ "${#hash}" = 64 ] || abort 'Invalid hotfix manifest.'
+done
+ui "Device: $MODEL"
+
+BLOCKS=
+for dir in /dev/block/by-name /dev/block/platform/*/by-name; do
+    if [ -b "$dir/vendor" ]; then BLOCKS="$dir"; break; fi
+done
+[ -n "$BLOCKS" ] || abort 'Cannot find the vendor partition.'
+VENDOR="$BLOCKS/vendor"
+real="$(readlink -f "$VENDOR")" || abort 'Cannot resolve the vendor partition.'
+dev="${real##*/}"
+sectors="$(cat "$SYS_BLOCK/$dev/size" 2>/dev/null)"
+[ "$sectors" = "$SECTORS" ] || abort "Unexpected vendor partition size: $sectors sectors."
+
+mounted() {
+    while read -r source point rest; do
+        resolved="$(readlink -f "$source" 2>/dev/null)" || resolved=
+        if [ "$resolved" = "$real" ]; then printf '%s\n' "$point"; return 0; fi
+    done < "$MOUNTS"
+    return 1
+}
+point="$(mounted)" && { ui "Unmounting $point."; umount "$point" 2>/dev/null; }
+point="$(mounted)" && abort "Unmount $point in TWRP before installing."
+
+magic="$(dd if="$VENDOR" bs=1 skip=1080 count=2 2>/dev/null | xxd -p | tr -d '\n')"
+uuid="$(dd if="$VENDOR" bs=1 skip=1128 count=16 2>/dev/null | xxd -p | tr -d '\n')"
+[ "$magic" = 53ef ] || abort 'The vendor partition is not an ext4 filesystem. Nothing was changed.'
+[ "$uuid" = "$UUID" ] || abort "The vendor filesystem is not the released $MODEL R32 vendor image. Nothing was changed."
+
+block_hash() { dd if="$VENDOR" bs=4096 skip="$BLOCK" count=1 2>/dev/null | sha256sum | awk '{ print $1 }'; }
+current="$(block_hash)"
+if [ "$current" = "$PATCHED" ]; then
+    ui 'The vendor root label is already present. Nothing was changed.'
+    exit 0
+fi
+
+if [ "$current" = "$ORIGINAL" ]; then
+    unzip -p "$ZIP" "$PATCH" > "$WORK/patch.bin" || abort 'Cannot read the corrected block.'
+    [ "$(wc -c < "$WORK/patch.bin")" = 4096 ] || abort 'Corrupt corrected block.'
+    actual="$(sha256sum "$WORK/patch.bin" | awk '{ print $1 }')"
+    [ "$actual" = "$PATCHED" ] || abort 'Corrupt corrected block.'
+    ui 'Writing the corrected vendor root inode block.'
+    dd if="$WORK/patch.bin" of="$VENDOR" bs=4096 seek="$BLOCK" count=1 conv=notrunc,fsync 2>/dev/null ||
+        abort 'Write failed. Reinstall the matching R32 package before booting.'
+    sync || abort 'Final sync failed.'
+    [ "$(block_hash)" = "$PATCHED" ] || abort 'Readback mismatch. Reinstall the matching R32 package before booting.'
+    ui 'Readback passed. The vendor root label is now u:object_r:vendor_file:s0.'
+    ui 'Reboot System manually.'
+    exit 0
+fi
+
+ui 'The vendor root block changed after installation. Using the label-only mount method.'
+command -v chcon >/dev/null 2>&1 || abort 'Recovery is missing chcon. Nothing was changed.'
+mkdir "$WORK/vendor" || abort 'Cannot create the mount point.'
+mount -t ext4 -o rw,noatime "$VENDOR" "$WORK/vendor" || abort 'Cannot mount vendor read-write. Nothing was changed.'
+case "$(ls -dZ "$WORK/vendor" 2>/dev/null)" in
+    *"$LABEL"*) umount "$WORK/vendor"; ui 'The vendor root label is already present. Nothing was changed.'; exit 0 ;;
+esac
+chcon "$LABEL" "$WORK/vendor" || { umount "$WORK/vendor"; abort 'Could not set the label. Nothing else was changed.'; }
+sync
+case "$(ls -dZ "$WORK/vendor" 2>/dev/null)" in
+    *"$LABEL"*) ;;
+    *) umount "$WORK/vendor"; abort 'Label readback mismatch. Reinstall the matching R32 package before booting.' ;;
+esac
+umount "$WORK/vendor" || abort 'Could not unmount vendor. Do not reboot; restart recovery and run this ZIP again.'
+sync
+ui 'Label set and read back. The vendor root label is now u:object_r:vendor_file:s0.'
+ui 'Reboot System manually.'
+exit 0

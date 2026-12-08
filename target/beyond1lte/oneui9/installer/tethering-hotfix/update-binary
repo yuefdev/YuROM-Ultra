@@ -1,0 +1,340 @@
+#!/sbin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# R37 Hotspot + USB Tethering hotfix for Exynos SM-G970F, SM-G973F and SM-G975F.
+# Writes only to /vendor (reversible byte-for-byte via the Revert ZIP).
+# System, boot, and userdata are never modified.
+set -u
+OUTFD="${2:-}"
+ZIP="${3:-}"
+MOUNTS=/proc/mounts
+SYS_BLOCK=/sys/class/block
+
+REL_OVL_DIR=overlay/TetheringGoogleOverlay
+REL_OVL_APK=overlay/TetheringGoogleOverlay/TetheringGoogleOverlay.apk
+REL_SOFTAP=overlay/SoftapOverlay/SoftapOverlay.apk
+REL_RC=etc/init/11-s10-tethering.rc
+REL_PROP=etc/selinux/vendor_property_contexts
+REL_CIL=etc/selinux/vendor_sepolicy.cil
+REL_PRECOMP=etc/selinux/precompiled_sepolicy
+
+OVL_SHORT=vendor_overlay_file
+OVL_LABEL=u:object_r:vendor_overlay_file:s0
+CFG_SHORT=vendor_configs_file
+CFG_LABEL=u:object_r:vendor_configs_file:s0
+
+WORK=
+BACKUP_READY=0
+OVL_DIR_EXISTED=0
+OVL_APK_EXISTED=0
+RC_EXISTED=0
+PROP_ORIG_HASH=
+CIL_ORIG_HASH=
+PRECOMP_ORIG_HASH=
+
+case "$OUTFD" in ''|*[!0-9]*) echo 'Invalid recovery output descriptor' >&2; exit 1 ;; esac
+ui() { printf 'ui_print %s\nui_print\n' "$*" >"/proc/self/fd/$OUTFD"; }
+abort() { ui "ERROR: $*"; exit 1; }
+cleanup() {
+    [ -n "$WORK" ] || return 0
+    if grep -q " $WORK/vendor " "$MOUNTS" 2>/dev/null; then umount "$WORK/vendor" 2>/dev/null; fi
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+[ -f "$ZIP" ] || abort 'Recovery did not supply a readable ZIP.'
+for tool in getprop unzip sha256sum dd readlink awk mktemp sync xxd tr grep wc cat ls mount umount chcon chmod chown mv mkdir rm rmdir; do
+    command -v "$tool" >/dev/null 2>&1 || abort "Recovery is missing $tool."
+done
+[ -n "$(getprop ro.twrp.version)" ] || abort 'Install this package from TWRP.'
+
+WORK="$(mktemp -d /tmp/yurom-r37-tether.XXXXXX)" || abort 'Cannot create temporary installer directory.'
+unzip -p "$ZIP" artisan/mode > "$WORK/mode" || abort 'Cannot read the package mode.'
+MODE="$(tr -d '\r\n' < "$WORK/mode")"
+case "$MODE" in apply|revert) ;; *) abort 'Invalid package mode.' ;; esac
+
+if [ "$MODE" = apply ]; then
+    ui 'YuROM Ultra V35 R37 - Hotspot & USB Tethering Fix'
+    ui 'Installs TetheringGoogle RRO, restores S10 SoftAp overlay binds, and updates SELinux.'
+else
+    ui 'YuROM Ultra V35 R37 - Hotspot & USB Tethering REVERT'
+    ui 'Restores released R37 vendor files. Userdata is never touched.'
+fi
+
+unzip -p "$ZIP" artisan/hotfix.tsv > "$WORK/hotfix.tsv" || abort 'Cannot read the hotfix manifest.'
+device="$(getprop ro.product.device)"
+line="$(awk -v device="$device" 'NF==12 && ($2==device || $3==device) { print; exit }' "$WORK/hotfix.tsv")"
+[ -n "$line" ] || abort "Unsupported device: $device. Only Exynos SM-G970F, SM-G973F and SM-G975F are supported."
+
+field() { printf '%s\n' "$line" | awk -v n="$1" '{ print $n }'; }
+MODEL="$(field 1)"
+SECTORS="$(field 4)"
+ORIG_CIL="$(field 5)"
+PATCH_CIL="$(field 6)"
+ORIG_PROP="$(field 7)"
+PATCH_PROP="$(field 8)"
+ORIG_PRECOMP="$(field 9)"
+PATCH_PRECOMP="$(field 10)"
+OVERLAY_HASH="$(field 11)"
+RC_HASH="$(field 12)"
+
+case "$SECTORS" in ''|*[!0-9]*) abort 'Invalid hotfix manifest.' ;; esac
+for hash in "$ORIG_CIL" "$PATCH_CIL" "$ORIG_PROP" "$PATCH_PROP" "$ORIG_PRECOMP" "$PATCH_PRECOMP" "$OVERLAY_HASH" "$RC_HASH"; do
+    case "$hash" in *[!0-9a-f]*) abort 'Invalid hotfix manifest.' ;; esac
+    [ "${#hash}" = 64 ] || abort 'Invalid hotfix manifest.'
+done
+ui "Device: $MODEL"
+
+hash_of() { sha256sum "$1" | awk '{ print $1 }'; }
+label_ok() { case "$(ls -dZ "$1" 2>/dev/null)" in *"$2"*) return 0 ;; esac; return 1; }
+
+mkdir -p "$WORK/payload" "$WORK/backup" || abort 'Cannot prepare installer workspace.'
+extract_verified() {
+    entry="$1"
+    dest="$WORK/payload/$2"
+    expected="$3"
+    unzip -p "$ZIP" "$entry" > "$dest" || abort "Cannot extract $entry."
+    [ "$(hash_of "$dest")" = "$expected" ] || abort "Corrupt payload: $entry."
+}
+
+if [ "$MODE" = apply ]; then
+    extract_verified artisan/TetheringGoogleOverlay.apk TetheringGoogleOverlay.apk "$OVERLAY_HASH"
+    extract_verified artisan/11-s10-tethering.rc 11-s10-tethering.rc "$RC_HASH"
+    extract_verified artisan/vendor_property_contexts vendor_property_contexts "$PATCH_PROP"
+    extract_verified artisan/vendor_sepolicy.cil vendor_sepolicy.cil "$PATCH_CIL"
+    extract_verified artisan/precompiled_sepolicy precompiled_sepolicy "$PATCH_PRECOMP"
+else
+    extract_verified artisan/vendor_property_contexts vendor_property_contexts "$ORIG_PROP"
+    extract_verified artisan/vendor_sepolicy.cil vendor_sepolicy.cil "$ORIG_CIL"
+    extract_verified artisan/precompiled_sepolicy precompiled_sepolicy "$ORIG_PRECOMP"
+fi
+
+BLOCKS=
+for dir in /dev/block/by-name /dev/block/platform/*/by-name; do
+    if [ -b "$dir/vendor" ]; then BLOCKS="$dir"; break; fi
+done
+[ -n "$BLOCKS" ] || abort 'Cannot find the vendor partition.'
+VENDOR="$BLOCKS/vendor"
+real="$(readlink -f "$VENDOR")" || abort 'Cannot resolve the vendor partition.'
+dev="${real##*/}"
+sectors="$(cat "$SYS_BLOCK/$dev/size" 2>/dev/null)"
+[ "$sectors" = "$SECTORS" ] || abort "Unexpected vendor partition size: $sectors sectors."
+
+mounted() {
+    while read -r source point rest; do
+        resolved="$(readlink -f "$source" 2>/dev/null)" || resolved=
+        if [ "$resolved" = "$real" ]; then printf '%s\n' "$point"; return 0; fi
+    done < "$MOUNTS"
+    return 1
+}
+point="$(mounted)" && { ui "Unmounting $point."; umount "$point" 2>/dev/null; }
+point="$(mounted)" && abort "Unmount $point in TWRP before installing."
+
+magic="$(dd if="$VENDOR" bs=1 skip=1080 count=2 2>/dev/null | xxd -p | tr -d '\n')"
+[ "$magic" = 53ef ] || abort 'The vendor partition is not an ext4 filesystem. Nothing was changed.'
+
+mkdir "$WORK/vendor" || abort 'Cannot create the mount point.'
+mount -t ext4 -o rw,noatime "$VENDOR" "$WORK/vendor" || abort 'Cannot mount vendor read-write. Nothing was changed.'
+
+OVL_ROOT="$WORK/vendor/overlay"
+OVL_DIR="$WORK/vendor/$REL_OVL_DIR"
+OVL_APK="$WORK/vendor/$REL_OVL_APK"
+STOCK_SOFTAP="$WORK/vendor/$REL_SOFTAP"
+RC="$WORK/vendor/$REL_RC"
+SE_PROP="$WORK/vendor/$REL_PROP"
+SE_CIL="$WORK/vendor/$REL_CIL"
+SE_PRECOMP="$WORK/vendor/$REL_PRECOMP"
+
+[ -d "$OVL_ROOT" ] && [ ! -L "$OVL_ROOT" ] || abort '/vendor/overlay is missing. Nothing was changed.'
+[ -d "$WORK/vendor/etc/init" ] && [ ! -L "$WORK/vendor/etc/init" ] || abort '/vendor/etc/init is missing. Nothing was changed.'
+[ -d "$WORK/vendor/etc/selinux" ] && [ ! -L "$WORK/vendor/etc/selinux" ] || abort '/vendor/etc/selinux is missing. Nothing was changed.'
+[ -f "$STOCK_SOFTAP" ] && [ ! -L "$STOCK_SOFTAP" ] || abort 'Stock vendor SoftapOverlay.apk is missing. Nothing was changed.'
+
+for f in "$SE_PROP" "$SE_CIL" "$SE_PRECOMP"; do
+    [ -f "$f" ] && [ ! -L "$f" ] || abort "Missing or invalid vendor SELinux file: ${f#$WORK/vendor/}. Nothing was changed."
+    label_ok "$f" "$CFG_SHORT" || abort "Unexpected SELinux label on ${f#$WORK/vendor/}. Nothing was changed."
+done
+
+cur_prop="$(hash_of "$SE_PROP")"
+[ "$cur_prop" = "$ORIG_PROP" ] || [ "$cur_prop" = "$PATCH_PROP" ] ||
+    abort "vendor_property_contexts does not match released $MODEL R37. Nothing was changed."
+
+cur_cil="$(hash_of "$SE_CIL")"
+[ "$cur_cil" = "$ORIG_CIL" ] || [ "$cur_cil" = "$PATCH_CIL" ] ||
+    abort "vendor_sepolicy.cil does not match released $MODEL R37. Nothing was changed."
+
+cur_precomp="$(hash_of "$SE_PRECOMP")"
+[ "$cur_precomp" = "$ORIG_PRECOMP" ] || [ "$cur_precomp" = "$PATCH_PRECOMP" ] ||
+    abort "precompiled_sepolicy does not match released $MODEL R37. Nothing was changed."
+
+if [ -e "$RC" ] || [ -L "$RC" ]; then
+    [ -f "$RC" ] && [ ! -L "$RC" ] || abort 'Unexpected entry at /vendor/etc/init/11-s10-tethering.rc. Nothing was changed.'
+    [ "$(hash_of "$RC")" = "$RC_HASH" ] || abort 'An unknown 11-s10-tethering.rc already exists. Nothing was changed.'
+    RC_EXISTED=1
+fi
+
+if [ -e "$OVL_DIR" ] || [ -L "$OVL_DIR" ]; then
+    [ -d "$OVL_DIR" ] && [ ! -L "$OVL_DIR" ] || abort 'Unexpected entry at /vendor/overlay/TetheringGoogleOverlay. Nothing was changed.'
+    OVL_DIR_EXISTED=1
+fi
+
+if [ -e "$OVL_APK" ] || [ -L "$OVL_APK" ]; then
+    [ -f "$OVL_APK" ] && [ ! -L "$OVL_APK" ] || abort 'Unexpected entry at TetheringGoogleOverlay.apk. Nothing was changed.'
+    [ "$(hash_of "$OVL_APK")" = "$OVERLAY_HASH" ] || abort 'An unknown TetheringGoogleOverlay.apk already exists. Nothing was changed.'
+    OVL_APK_EXISTED=1
+fi
+
+# Save pre-change state for full rollback if any write fails.
+cat "$SE_PROP" > "$WORK/backup/prop" || abort 'Failed to back up vendor_property_contexts. Nothing was changed.'
+cat "$SE_CIL" > "$WORK/backup/cil" || abort 'Failed to back up vendor_sepolicy.cil. Nothing was changed.'
+cat "$SE_PRECOMP" > "$WORK/backup/precomp" || abort 'Failed to back up precompiled_sepolicy. Nothing was changed.'
+PROP_ORIG_HASH="$cur_prop"
+CIL_ORIG_HASH="$cur_cil"
+PRECOMP_ORIG_HASH="$cur_precomp"
+if [ "$RC_EXISTED" = 1 ]; then
+    cat "$RC" > "$WORK/backup/init.rc" || abort 'Failed to back up 11-s10-tethering.rc. Nothing was changed.'
+fi
+if [ "$OVL_APK_EXISTED" = 1 ]; then
+    cat "$OVL_APK" > "$WORK/backup/ovl.apk" || abort 'Failed to back up TetheringGoogleOverlay.apk. Nothing was changed.'
+fi
+BACKUP_READY=1
+
+install_file() {
+    src="$1"
+    dst="$2"
+    mode="$3"
+    owner="$4"
+    label="$5"
+    short_label="$6"
+    expected="$7"
+    tmp="$dst.tmp"
+    rm -f "$tmp"
+    if ! cat "$src" > "$tmp" || ! chmod "$mode" "$tmp" || ! chown "$owner" "$tmp" ||
+       ! chcon "$label" "$tmp" || [ "$(hash_of "$tmp")" != "$expected" ] ||
+       ! label_ok "$tmp" "$short_label" || ! mv -f "$tmp" "$dst" || ! sync; then
+        rm -f "$tmp"
+        return 1
+    fi
+    [ "$(hash_of "$dst")" = "$expected" ] && label_ok "$dst" "$short_label"
+}
+
+rollback() {
+    [ "$BACKUP_READY" = 1 ] || return 1
+    rm -f "$OVL_APK.tmp" "$RC.tmp" "$SE_PROP.tmp" "$SE_CIL.tmp" "$SE_PRECOMP.tmp"
+    ok=0
+    install_file "$WORK/backup/prop" "$SE_PROP" 644 0:0 "$CFG_LABEL" "$CFG_SHORT" "$PROP_ORIG_HASH" || ok=1
+    install_file "$WORK/backup/cil" "$SE_CIL" 644 0:0 "$CFG_LABEL" "$CFG_SHORT" "$CIL_ORIG_HASH" || ok=1
+    install_file "$WORK/backup/precomp" "$SE_PRECOMP" 644 0:0 "$CFG_LABEL" "$CFG_SHORT" "$PRECOMP_ORIG_HASH" || ok=1
+    if [ "$RC_EXISTED" = 1 ]; then
+        install_file "$WORK/backup/init.rc" "$RC" 644 0:0 "$CFG_LABEL" "$CFG_SHORT" "$RC_HASH" || ok=1
+    else
+        rm -f "$RC" || ok=1
+    fi
+    if [ "$OVL_APK_EXISTED" = 1 ]; then
+        mkdir -p "$OVL_DIR" && chmod 755 "$OVL_DIR" && chown 0:2000 "$OVL_DIR" && chcon "$OVL_LABEL" "$OVL_DIR" &&
+            install_file "$WORK/backup/ovl.apk" "$OVL_APK" 644 0:0 "$OVL_LABEL" "$OVL_SHORT" "$OVERLAY_HASH" || ok=1
+    else
+        rm -f "$OVL_APK" || ok=1
+        if [ "$OVL_DIR_EXISTED" = 0 ] && [ -d "$OVL_DIR" ]; then
+            rmdir "$OVL_DIR" 2>/dev/null || true
+        fi
+    fi
+    sync
+    return "$ok"
+}
+
+fail_with_rollback() {
+    msg="$1"
+    if rollback; then
+        abort "$msg Original vendor files were restored."
+    fi
+    abort "$msg Rollback could not complete cleanly. Reinstall the matching $MODEL R37 vendor image before booting."
+}
+
+if [ "$MODE" = apply ]; then
+    ui 'Installing TetheringGoogleOverlay...'
+    if [ ! -d "$OVL_DIR" ]; then
+        mkdir "$OVL_DIR" || fail_with_rollback 'Could not create TetheringGoogleOverlay directory.'
+    fi
+    if ! chmod 755 "$OVL_DIR" || ! chown 0:2000 "$OVL_DIR" || ! chcon "$OVL_LABEL" "$OVL_DIR" ||
+       ! label_ok "$OVL_DIR" "$OVL_SHORT"; then
+        fail_with_rollback 'Could not configure TetheringGoogleOverlay directory permissions/label.'
+    fi
+    if [ ! -f "$OVL_APK" ] || [ "$(hash_of "$OVL_APK")" != "$OVERLAY_HASH" ] || ! label_ok "$OVL_APK" "$OVL_SHORT"; then
+        install_file "$WORK/payload/TetheringGoogleOverlay.apk" "$OVL_APK" 644 0:0 "$OVL_LABEL" "$OVL_SHORT" "$OVERLAY_HASH" ||
+            fail_with_rollback 'Could not install TetheringGoogleOverlay.apk.'
+    else
+        ui 'TetheringGoogleOverlay.apk already up to date.'
+    fi
+
+    ui 'Installing 11-s10-tethering.rc...'
+    if [ ! -f "$RC" ] || [ "$(hash_of "$RC")" != "$RC_HASH" ] || ! label_ok "$RC" "$CFG_SHORT"; then
+        install_file "$WORK/payload/11-s10-tethering.rc" "$RC" 644 0:0 "$CFG_LABEL" "$CFG_SHORT" "$RC_HASH" ||
+            fail_with_rollback 'Could not install 11-s10-tethering.rc.'
+    else
+        ui '11-s10-tethering.rc already up to date.'
+    fi
+
+    ui 'Updating vendor SELinux property_contexts, CIL, and precompiled policy...'
+    if [ "$cur_prop" != "$PATCH_PROP" ]; then
+        install_file "$WORK/payload/vendor_property_contexts" "$SE_PROP" 644 0:0 "$CFG_LABEL" "$CFG_SHORT" "$PATCH_PROP" ||
+            fail_with_rollback 'Could not update vendor_property_contexts.'
+    fi
+    if [ "$cur_cil" != "$PATCH_CIL" ]; then
+        install_file "$WORK/payload/vendor_sepolicy.cil" "$SE_CIL" 644 0:0 "$CFG_LABEL" "$CFG_SHORT" "$PATCH_CIL" ||
+            fail_with_rollback 'Could not update vendor_sepolicy.cil.'
+    fi
+    if [ "$cur_precomp" != "$PATCH_PRECOMP" ]; then
+        install_file "$WORK/payload/precompiled_sepolicy" "$SE_PRECOMP" 644 0:0 "$CFG_LABEL" "$CFG_SHORT" "$PATCH_PRECOMP" ||
+            fail_with_rollback 'Could not update precompiled_sepolicy.'
+    fi
+
+    sync
+    label_ok "$OVL_DIR" "$OVL_SHORT" || fail_with_rollback 'Final verification failed on TetheringGoogleOverlay directory.'
+    [ "$(hash_of "$OVL_APK")" = "$OVERLAY_HASH" ] && label_ok "$OVL_APK" "$OVL_SHORT" || fail_with_rollback 'Final verification failed on TetheringGoogleOverlay.apk.'
+    [ "$(hash_of "$RC")" = "$RC_HASH" ] && label_ok "$RC" "$CFG_SHORT" || fail_with_rollback 'Final verification failed on 11-s10-tethering.rc.'
+    [ "$(hash_of "$SE_PROP")" = "$PATCH_PROP" ] && label_ok "$SE_PROP" "$CFG_SHORT" || fail_with_rollback 'Final verification failed on vendor_property_contexts.'
+    [ "$(hash_of "$SE_CIL")" = "$PATCH_CIL" ] && label_ok "$SE_CIL" "$CFG_SHORT" || fail_with_rollback 'Final verification failed on vendor_sepolicy.cil.'
+    [ "$(hash_of "$SE_PRECOMP")" = "$PATCH_PRECOMP" ] && label_ok "$SE_PRECOMP" "$CFG_SHORT" || fail_with_rollback 'Final verification failed on precompiled_sepolicy.'
+
+    umount "$WORK/vendor" || abort 'Could not unmount vendor. Do not reboot; restart recovery and run this ZIP again.'
+    sync
+    ui 'Readback passed. Vendor now carries the R37 Hotspot + USB Tethering fix.'
+else
+    ui 'Restoring released R37 vendor SELinux files...'
+    if [ "$cur_prop" != "$ORIG_PROP" ]; then
+        install_file "$WORK/payload/vendor_property_contexts" "$SE_PROP" 644 0:0 "$CFG_LABEL" "$CFG_SHORT" "$ORIG_PROP" ||
+            fail_with_rollback 'Could not restore vendor_property_contexts.'
+    fi
+    if [ "$cur_cil" != "$ORIG_CIL" ]; then
+        install_file "$WORK/payload/vendor_sepolicy.cil" "$SE_CIL" 644 0:0 "$CFG_LABEL" "$CFG_SHORT" "$ORIG_CIL" ||
+            fail_with_rollback 'Could not restore vendor_sepolicy.cil.'
+    fi
+    if [ "$cur_precomp" != "$ORIG_PRECOMP" ]; then
+        install_file "$WORK/payload/precompiled_sepolicy" "$SE_PRECOMP" 644 0:0 "$CFG_LABEL" "$CFG_SHORT" "$ORIG_PRECOMP" ||
+            fail_with_rollback 'Could not restore precompiled_sepolicy.'
+    fi
+
+    ui 'Removing tethering hotfix init and overlay files...'
+    [ ! -e "$RC" ] || rm -f "$RC" || fail_with_rollback 'Could not remove 11-s10-tethering.rc.'
+    [ ! -e "$OVL_APK" ] || rm -f "$OVL_APK" || fail_with_rollback 'Could not remove TetheringGoogleOverlay.apk.'
+    if [ -d "$OVL_DIR" ]; then
+        rmdir "$OVL_DIR" || fail_with_rollback 'Could not remove TetheringGoogleOverlay directory.'
+    fi
+
+    sync
+    [ ! -e "$RC" ] && [ ! -e "$OVL_APK" ] && [ ! -e "$OVL_DIR" ] ||
+        abort "Revert incomplete. Reinstall the matching $MODEL R37 package before booting."
+    [ "$(hash_of "$SE_PROP")" = "$ORIG_PROP" ] && label_ok "$SE_PROP" "$CFG_SHORT" ||
+        abort "Revert verification failed on vendor_property_contexts. Reinstall the matching $MODEL R37 package."
+    [ "$(hash_of "$SE_CIL")" = "$ORIG_CIL" ] && label_ok "$SE_CIL" "$CFG_SHORT" ||
+        abort "Revert verification failed on vendor_sepolicy.cil. Reinstall the matching $MODEL R37 package."
+    [ "$(hash_of "$SE_PRECOMP")" = "$ORIG_PRECOMP" ] && label_ok "$SE_PRECOMP" "$CFG_SHORT" ||
+        abort "Revert verification failed on precompiled_sepolicy. Reinstall the matching $MODEL R37 package."
+
+    umount "$WORK/vendor" || abort 'Could not unmount vendor. Do not reboot; restart recovery and run this ZIP again.'
+    sync
+    ui 'Readback passed. Vendor is back to released R37 content.'
+fi
+ui 'Reboot System manually.'
+exit 0
